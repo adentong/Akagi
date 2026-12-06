@@ -108,7 +108,7 @@ pub struct BridgeHooks {
     /// Majsoul: where the client's per-kyoku `logReport` goes (see
     /// `autoplay::majsoul::calibration`).
     pub mouse_reports: Option<
-        tokio::sync::broadcast::Sender<crate::autoplay::majsoul::calibration::LogReportSample>,
+        tokio::sync::broadcast::Sender<crate::autoplay::majsoul::calibration::FeedEvent>,
     >,
     /// Tenhou: hand at Tenhou tile-index resolution plus the current decision
     /// window, needed to encode a client frame (see `autoplay::tenhou_state`).
@@ -149,13 +149,13 @@ pub fn for_platform(
                 .with_mouse_reports(hooks.mouse_reports),
         ),
         crate::config::Platform::Tenhou => Box::new(
-            TenhouBridge::new(flow_log, session)
+            TenhouBridge::new(session)
                 .with_shared_state(hooks.tenhou_state)
                 .with_notify(hooks.notify)
                 .with_journal(hooks.tenhou_journal),
         ),
         crate::config::Platform::RiichiCity => {
-            Box::new(RiichiCityBridge::new(flow_log, session).with_inject(hooks.riichi_inject))
+            Box::new(RiichiCityBridge::new(session).with_inject(hooks.riichi_inject))
         }
         crate::config::Platform::HoloMahjong => {
             Box::new(HoloMahjongBridge::new(flow_log, session).with_link(hooks.holo))

@@ -27,7 +27,6 @@ import {
 import { HAS_TAURI, invoke } from '@/lib/tauri'
 import { openExternal } from '@/lib/external'
 import { useSidebar } from '@/hooks/useSidebar'
-import { useAnnouncementStore } from '@/stores/announcementStore'
 import { useCaptureStore } from '@/stores/captureStore'
 import { useConfigStore } from '@/stores/configStore'
 import { useMouseCalibrationStore } from '@/stores/mouseCalibrationStore'
@@ -62,6 +61,7 @@ import {
 } from '@/types'
 import type {
   AppConfig,
+  AutoplayConfig,
   CaptureMode,
   DelayMode,
   DelayModelConfig,
@@ -82,14 +82,6 @@ export function Settings() {
   const [draft, setDraft] = useState<AppConfig | null>(stored)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  // Riichi City autoplay is MITM frame injection — pop a risk warning the
-  // moment the draft combines the two, from either direction (platform
-  // switched to Riichi City while autoplay is on, or autoplay switched on
-  // while the platform is Riichi City).
-  // The platform whose injected autoplay was just switched on, while its
-  // risk warning is up.
-  const [injectWarn, setInjectWarn] = useState<PlatformKind | null>(null)
-
   useEffect(() => {
     // Sync the editable draft from the store when it (re)loads.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -223,7 +215,7 @@ export function Settings() {
 
       <OverlayCard draft={draft} setDraft={setDraft} />
 
-      <PlatformCard draft={draft} setDraft={setDraft} onInjectedAutoplay={setInjectWarn} />
+      <PlatformCard draft={draft} setDraft={setDraft} />
 
       <CaptureCard draft={draft} setDraft={setDraft} />
 
@@ -293,7 +285,7 @@ export function Settings() {
         </CardContent>
       </Card>
 
-      <AutoplayCard draft={draft} setDraft={setDraft} onInjectedAutoplay={setInjectWarn} />
+      <AutoplayCard draft={draft} setDraft={setDraft} />
 
       <NetworkCard draft={draft} setDraft={setDraft} />
 
@@ -326,32 +318,6 @@ export function Settings() {
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={injectWarn !== null}
-        onOpenChange={(open) => {
-          if (!open) setInjectWarn(null)
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              {t('settings.autoplay.inject_warning_title', {
-                platform: injectWarn ? t(platformInfo(injectWarn).labelKey) : '',
-              })}
-            </DialogTitle>
-            <DialogDescription>
-              {t('settings.autoplay.inject_warning_desc', {
-                platform: injectWarn ? t(platformInfo(injectWarn).labelKey) : '',
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="bg-transparent p-0 border-0 mx-0 mb-0">
-            <Button size="sm" onClick={() => setInjectWarn(null)}>
-              {t('settings.autoplay.inject_warning_ack')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }
@@ -811,19 +777,14 @@ function UiScaleField() {
 function PlatformCard({
   draft,
   setDraft,
-  onInjectedAutoplay,
 }: {
   draft: AppConfig
   setDraft: (c: AppConfig) => void
-  onInjectedAutoplay: (kind: PlatformKind) => void
 }) {
   const { t } = useTranslation()
   const current = draft.platform.kind
   const setKind = (kind: PlatformKind) => {
     if (kind === current) return
-    if (platformInfo(kind).autoplayInjects && (draft.autoplay?.enabled ?? false)) {
-      onInjectedAutoplay(kind)
-    }
     // If the user hasn't customised the Chromium start URL, swap it to
     // the new platform's default so the next launch lands on the right
     // game. A user-customised URL is left alone — the URL field below
@@ -878,11 +839,9 @@ function PlatformCard({
 function AutoplayCard({
   draft,
   setDraft,
-  onInjectedAutoplay,
 }: {
   draft: AppConfig
   setDraft: (c: AppConfig) => void
-  onInjectedAutoplay: (kind: PlatformKind) => void
 }) {
   const { t } = useTranslation()
   const ap = draft.autoplay ?? {
@@ -895,11 +854,11 @@ function AutoplayCard({
       click_hold_ms: [60, 140],
       verify_input_ms: [300, 500],
       click_retries: 2,
-      reload_after_failures: 3,
       dealer_first_discard_extra_delay_ms: [2000, 3000],
       mouse: DEFAULT_MOUSE_PROFILE,
     },
     delay: defaultDelayModel(),
+    riichi_city: defaultRiichiCityAutoplay(),
   }
   const delay = ap.delay ?? defaultDelayModel()
   const captureIsChromium = draft.capture?.mode === 'chromium'
@@ -940,7 +899,6 @@ function AutoplayCard({
             }
             if (v && block === 'calibrating') return
             setApField({ enabled: v })
-            if (v && platformInjects) onInjectedAutoplay(draft.platform.kind)
           }}
         />
         <p className="text-xs text-muted-foreground">
@@ -1046,22 +1004,6 @@ function AutoplayCard({
             onChange={(e) =>
               setMajsoulField({
                 click_retries: Number(e.target.value || 0),
-              })
-            }
-          />
-        </Field>
-        <Field
-          label={t('settings.autoplay.reload_after_failures')}
-          hint={t('settings.autoplay.reload_after_failures_hint')}
-        >
-          <Input
-            type="number"
-            inputMode="numeric"
-            min={0}
-            value={ap.majsoul.reload_after_failures}
-            onChange={(e) =>
-              setMajsoulField({
-                reload_after_failures: Number(e.target.value || 0),
               })
             }
           />
@@ -1267,6 +1209,16 @@ function MouseHabitSection({
       </p>
     </div>
   )
+}
+
+/** Mirror of `RiichiCityAutoplayConfig::default()` on the Rust side. */
+function defaultRiichiCityAutoplay(): AutoplayConfig['riichi_city'] {
+  return {
+    room: 'galaxy',
+    game_type: 'east_only',
+    galaxy_fallback_sun: false,
+    inter_game_delay_ms: 8000,
+  }
 }
 
 /** Mirror of `DelayModelConfig::default()` on the Rust side. */
@@ -1698,13 +1650,6 @@ function UpdatesCard() {
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-muted-foreground">{lastCheckedLabel}</span>
           <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => useAnnouncementStore.getState().openHistory()}
-            >
-              {t('announcements.dialog.settings_button')}
-            </Button>
             <Button
               size="sm"
               variant="outline"

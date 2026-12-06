@@ -32,8 +32,6 @@
 //! | `bot-status`       | `schema::BotStatus`           |
 //! | `capture-status`   | `schema::CaptureStatus`       |
 //! | `notify`           | `schema::Notification`        |
-//! | `analysis-result`  | `analysis::AnalysisResult`    |
-//! | `history-recorded` | `schema::HistoryEvent`        |
 //! | `overlay-config`   | `config::OverlayConfig`       |
 //!
 //! All of the above are broadcast to every webview, which is what lets the
@@ -68,16 +66,6 @@ fn spawn_forwarders<R: Runtime>(app: AppHandle<R>, state: AppState) {
         "bot-response",
     );
     forward(app.clone(), state.notify_bus.subscribe(), "notify");
-    forward(
-        app.clone(),
-        state.analysis_bus.subscribe(),
-        "analysis-result",
-    );
-    forward(
-        app.clone(),
-        state.history_bus.subscribe(),
-        "history-recorded",
-    );
     forward(
         app.clone(),
         state.autoplay_context.majsoul_mouse.status.subscribe(),

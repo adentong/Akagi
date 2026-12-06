@@ -17,11 +17,23 @@ use crate::config::{AppConfig, CaptureMode, MouseProfile, Platform};
 use std::sync::{Mutex, PoisonError};
 use tokio::sync::{broadcast, RwLock};
 
+/// One message from the Majsoul bridge on the calibration feed: the start of
+/// a game (carrying the bridge's stable game id, so a reconnect's re-emitted
+/// start is keyed to the same record) or the client's per-kyoku report.
+#[derive(Debug, Clone)]
+pub enum FeedEvent {
+    GameStart {
+        game_id: u64,
+        match_mode: Option<u8>,
+    },
+    Report(LogReportSample),
+}
+
 /// Shared by the capture backend (page input), the bridge (reports), the
 /// service, the cursor, the manager and IPC.
 pub struct MouseFeed {
     pub input: broadcast::Sender<InputBatch>,
-    pub reports: broadcast::Sender<LogReportSample>,
+    pub reports: broadcast::Sender<FeedEvent>,
     /// Status for the UI (`mouse-calibration` event).
     pub status: broadcast::Sender<CalibrationStatus>,
     session: Mutex<Session>,

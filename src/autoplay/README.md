@@ -15,11 +15,13 @@ The route is decided by `platform.kind`:
 | HoloMahjong | the client's own hub calls, spliced onto its gRPC stream by the MITM proxy | A native client, and it already follows actions it did not send. |
 
 Almost everything intricate in this module — coordinate tables, candidate
-row index arithmetic, click verification, retries, page reloads — exists
-because of the first route. The Tenhou path needs none of it: it presses
-what the user would press, and an action that did not land says so. What
-both share is the delay model, because a decision executed the instant the
-bot answers is the most obvious tell there is.
+row index arithmetic, click verification, retries — exists because of the
+Majsoul route. The Tenhou path needs none of it: it presses what the user
+would press, and an action that did not land says so. Riichi City needs
+neither clicks nor coordinates, but does need the hand/window state the
+bridge publishes. What all routes share is the delay model, because a
+decision executed the instant the bot answers is the most obvious tell
+there is.
 
 ## Module map
 
@@ -29,6 +31,9 @@ bot answers is the most obvious tell there is.
 | `platform.rs` | `PlatformAutoplay` trait + `ActionContext`/`PlanResult`/`Step` (`Click` / `Sleep` / `AwaitReady` / `DomClick` / `Discard`). The manager only knows this trait. |
 | `majsoul/` | The Majsoul implementation: 16:9 coordinate tables (`coords.rs`) + plan dispatch for every mjai action type. `calibration/` records the user's own games and fits their mouse habits (autoplay is refused until calibrated); `cursor/` is the one sender of mouse events, moving between decisions and onto each press the way those habits say. See the READMEs in both. |
 | `tenhou/` | The Tenhou implementation: press the client's own action buttons (`Step::DomClick`) or call its discard handler with a tile index (`Step::Discard`). `tenhou/inject.rs` is what makes the latter reachable. |
+| `riichi_city/` | Frame-injection plans (`Step::SendFrame`), the settlement OK-button watcher (`round_advance.rs`) and its screen detector (`vision.rs`). |
+| `inject.rs` | `InjectBus` — the Riichi City gate the bridge writes to: in-game flag, decision window, turn budget, injected-frame relay, server ack counter. |
+| `session.rs` | Full-auto session state: target/completed games, generation counter for the between-games queue task, inter-game delay. |
 | `tenhou_state.rs` | `TenhouState` — the hand at Tenhou tile-index resolution plus the current decision window (the server's `t` bitmask). Written by the Tenhou bridge, read here. Without it an mjai tile *string* cannot be resolved to the physical copy Tenhou wants. |
 | `budget.rs` | `TimeBudget` — the server's per-decision-window time grant (`OptionalOperationList.time_fixed/time_add`, ms). Written by the Majsoul bridge, read here. Never locally accounted; always the server's own value. |
 | `delay/` | The pre-click "thinking time" model. See below. |
@@ -38,7 +43,7 @@ bot answers is the most obvious tell there is.
 | `holomahjong/` | The HoloMahjong planner (`plan` → `HoloPlan`) and `link.rs`, the window the bridge keeps plus the channel the h2c relay splices from. See below. |
 | `wire.rs` | What the protocol routes share: which replies are ours to send, and the think time before one. |
 | `cdp_input.rs` | chromiumoxide wrappers: hover → press → hold → release click sequence (optionally with a mid-press cursor jiggle for retries), canvas rect query, and the Tenhou route's DOM helpers — action-button selectors, the readiness probe, and the call into the injected discard handler. |
-| `verify.rs` | Majsoul only. `InputWatch` — counts the client's own uplink input commands (`inputOperation` / `inputChiPengGang`, bumped by the Majsoul bridge). The manager takes a ticket before pressing; if the count never moves, the click was swallowed and the plan is pressed again (bounded by `click_retries`, gated on the decision window still being live). Repeated dead decisions trigger a page reload (`reload_after_failures`), which reconnects into the hand via the bridge's `GameRestore` path. |
+| `verify.rs` | Majsoul only. `InputWatch` — counts the client's own uplink input commands (`inputOperation` / `inputChiPengGang`, bumped by the Majsoul bridge). The manager takes a ticket before pressing; if the count never moves, the click was swallowed and the plan is pressed again (bounded by `click_retries`, gated on the decision window still being live). |
 
 ## What arrives on the `BotResponseBus`
 
@@ -147,7 +152,7 @@ exactly the declare → echo → discard shape mjai prescribes — then fills
 `Reach.pai`. The built-in native bot does this internally already; the
 manager generalises it to any runner. The follow-up is gated on autoplay
 because it mutates a stateful bot as though riichi were declared, which is
-only safe when we then commit that declaration; in analysis mode the human
+only safe when we then commit that declaration; with autoplay off the human
 may decline. The bridge's later own-seat `reach` echo is dropped from the
 runner's view (`drop_next_own_reach`) so a stateful bot never applies
 `reach` twice. See issue #257.

@@ -9,6 +9,8 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
 
+use super::FeedEvent;
+
 /// How often our decision window is sampled for the phase split.
 const PHASE_POLL: Duration = Duration::from_millis(50);
 
@@ -30,11 +32,6 @@ pub async fn run(ctx: Arc<AutoplayContext>, mjai_bus: MjaiBus) {
             ev = mjai_rx.recv() => match ev {
                 Ok(ev) => {
                     let changed = feed.with(|s| match &ev {
-                        MjaiEvent::StartGame { game_meta, .. } => {
-                            let meta = game_meta.as_ref();
-                            s.on_start_game(meta.and_then(|m| m.game_id), meta.and_then(|m| m.match_mode));
-                            true
-                        }
                         MjaiEvent::StartKyoku { bakaze, kyoku, honba, .. } => {
                             s.on_start_kyoku(bakaze, *kyoku, *honba, now_ms());
                             true
@@ -59,7 +56,11 @@ pub async fn run(ctx: Arc<AutoplayContext>, mjai_bus: MjaiBus) {
                 Err(RecvError::Closed) => return,
             },
             report = report_rx.recv() => match report {
-                Ok(r) => {
+                Ok(FeedEvent::GameStart { game_id, match_mode }) => {
+                    feed.with(|s| s.on_start_game(Some(game_id), match_mode));
+                    feed.publish();
+                }
+                Ok(FeedEvent::Report(r)) => {
                     feed.with(|s| {
                         s.on_report(&r);
                         save(s);
