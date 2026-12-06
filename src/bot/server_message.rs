@@ -294,9 +294,7 @@ mod tests {
                 kyoku_first: None,
                 aka_flag: None,
                 id: Some(0),
-                num_players: 4,
-                game_meta: None,
-            })
+                num_players: 4,            })
             .unwrap();
         // Closing the bus ends the loop once it has drained both events.
         drop(events);

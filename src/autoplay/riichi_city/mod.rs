@@ -8,6 +8,7 @@ use crate::autoplay::wire::{decision_kind, is_our_decision, pre_delay};
 use crate::bridge::riichi_city::build;
 
 pub mod round_advance;
+pub mod vision;
 
 #[derive(Default)]
 pub struct RiichiCityAutoplay;

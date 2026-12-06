@@ -12,7 +12,8 @@ mod range;
 
 pub use autoplay::{
     AutoplayConfig, ClickMode, DelayDistribution, DelayMode, DelayModelConfig,
-    MajsoulAutoplayConfig, MouseProfile, MoveRate,
+    MajsoulAutoplayConfig, MouseProfile, MoveRate, RiichiCityAutoplayConfig, RiichiGameType,
+    RiichiRoom,
 };
 pub use bot::{BotConfig, NativeApiConfig};
 pub use capture::{CaptureConfig, CaptureMode, ChromiumConfig, HttpCaptureConfig};
