@@ -19,7 +19,8 @@ use crate::autoplay::AutoplayContext;
 use crate::bot::{PythonRuntime, ServerMessages};
 use crate::config::AppConfig;
 use crate::event_bus::{
-    BotResponseBus, BotStatusBus, CaptureStatusBus, MjaiBus, NotifyBus, PostTrackerBus,
+    BotResponseBus, BotStatusBus, CaptureStatusBus, EngineReplyBus, MjaiBus, NotifyBus,
+    PostTrackerBus,
 };
 use crate::game_state::GameTracker;
 use crate::logger::Session;
@@ -69,6 +70,14 @@ pub struct AppState {
     pub post_tracker_bus: PostTrackerBus,
     pub bot_response_bus: BotResponseBus,
     pub bot_status_bus: BotStatusBus,
+    /// Engine replies for the history recorder (every reply, including the
+    /// reach follow-up, anchored to its trigger event).
+    pub engine_reply_bus: EngineReplyBus,
+    /// Recorded games + annotations (`<config_dir>/review/`).
+    pub review_store: crate::review::ReviewStore,
+    /// Game id the review window should currently show. Written by
+    /// `review_open_game`, read by the window on mount and on `review-target`.
+    pub review_target: Arc<std::sync::Mutex<Option<String>>>,
     pub capture_status_bus: CaptureStatusBus,
     pub notify_bus: NotifyBus,
     /// Toasts the inference server's response `message` notices. Shared by
@@ -130,11 +139,16 @@ impl AppState {
         post_tracker_bus: PostTrackerBus,
         bot_response_bus: BotResponseBus,
         bot_status_bus: BotStatusBus,
+        engine_reply_bus: EngineReplyBus,
         capture_status_bus: CaptureStatusBus,
         notify_bus: NotifyBus,
         game_tracker: Arc<Mutex<GameTracker>>,
         runtime: Option<PythonRuntime>,
     ) -> Self {
+        let review_root = config_path
+            .parent()
+            .map(|p| p.join("review"))
+            .unwrap_or_else(|| PathBuf::from("review"));
         Self {
             config: Arc::new(RwLock::new(config)),
             config_path: Arc::new(config_path),
@@ -143,6 +157,9 @@ impl AppState {
             post_tracker_bus,
             bot_response_bus,
             bot_status_bus,
+            engine_reply_bus,
+            review_store: crate::review::ReviewStore::new(review_root),
+            review_target: Arc::new(std::sync::Mutex::new(None)),
             capture_status_bus,
             server_messages: ServerMessages::new(notify_bus.clone()),
             notify_bus,

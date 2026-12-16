@@ -212,12 +212,47 @@ impl TenhouBridge {
     /// no complete record — the hands before the rejoin were never seen here
     /// — so its end is reported as terminated: the tracker and bots still
     /// close the game, and the terminated reason marks it as incomplete.
-    fn end_game_event(&self) -> MjaiEvent {
+    fn end_game_event(
+        &self,
+        final_scores: Option<Vec<i32>>,
+        final_ranks: Option<Vec<u8>>,
+    ) -> MjaiEvent {
         if self.state.rejoined_mid_game {
             MjaiEvent::terminated_game()
         } else {
-            MjaiEvent::end_game()
+            MjaiEvent::confirmed_game(final_scores, final_ranks)
         }
+    }
+
+    /// Final scores/ranks from a game-ending `AGARI` or `RYUUKYOKU` frame's
+    /// `sc` pairs. Each pair is `(score_before_event, delta)` in 100-point
+    /// units in wire-relative order; a riichi declaration's deposit is already
+    /// reflected in `score_before_event`, so `before + delta` is the final
+    /// score. The sanma ghost slot is skipped.
+    fn final_standings_from_sc(&self, sc: &[i32]) -> Option<(Vec<i32>, Vec<u8>)> {
+        let n = self.state.num_players as usize;
+        let mut scores = vec![0i32; n];
+        let mut seen = vec![false; n];
+        for (rel, chunk) in sc.chunks(2).take(4).enumerate() {
+            let abs = self.state.rel_to_abs(rel as u8);
+            if self.state.is_ghost_abs(abs) {
+                continue;
+            }
+            let [before, delta] = chunk else { return None };
+            let seat = usize::from(abs);
+            *scores.get_mut(seat)? = (before + delta) * 100;
+            *seen.get_mut(seat)? = true;
+        }
+        if seen.iter().any(|s| !s) {
+            return None;
+        }
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| scores[b].cmp(&scores[a]).then_with(|| a.cmp(&b)));
+        let mut ranks = vec![0u8; n];
+        for (i, &seat) in order.iter().enumerate() {
+            ranks[seat] = (i + 1) as u8;
+        }
+        Some((scores, ranks))
     }
 
     fn dispatch_tag(&mut self, tag: &str, msg: &JsonValue) -> Vec<MjaiEvent> {
@@ -1261,7 +1296,11 @@ impl TenhouBridge {
         }];
         events.push(MjaiEvent::EndKyoku);
         if msg.get("owari").is_some() {
-            events.push(self.end_game_event());
+            let (final_scores, final_ranks) = self
+                .final_standings_from_sc(&sc)
+                .map(|(scores, ranks)| (Some(scores), Some(ranks)))
+                .unwrap_or((None, None));
+            events.push(self.end_game_event(final_scores, final_ranks));
         }
         events
     }
@@ -1287,7 +1326,11 @@ impl TenhouBridge {
             MjaiEvent::EndKyoku,
         ];
         if msg.get("owari").is_some() {
-            events.push(self.end_game_event());
+            let (final_scores, final_ranks) = self
+                .final_standings_from_sc(&sc)
+                .map(|(scores, ranks)| (Some(scores), Some(ranks)))
+                .unwrap_or((None, None));
+            events.push(self.end_game_event(final_scores, final_ranks));
         }
         events
     }
@@ -2237,7 +2280,15 @@ mod tests {
             r#"{"tag":"AGARI","who":"0","fromWho":"0","sc":"250,40,250,-10,250,-10,250,-20","owari":"290,30,240,-10,240,-10,230,-20"}"#,
         );
         assert_eq!(events.len(), 3);
-        assert!(matches!(events[2], MjaiEvent::EndGame { .. }));
+        assert!(matches!(
+            &events[2],
+            MjaiEvent::EndGame {
+                reason: GameEndReason::Confirmed,
+                final_scores: Some(scores),
+                final_ranks: Some(ranks),
+            } if scores == &vec![29_000, 24_000, 24_000, 23_000]
+                && ranks == &vec![1, 2, 3, 4]
+        ));
     }
 
     /// Regression: Tenhou's WebSocket JSON spells the discarder seat `fromWho`

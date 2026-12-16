@@ -11,7 +11,9 @@ use crate::bot::runtime::PythonRuntime;
 use crate::bot::server_message::ServerMessages;
 use crate::bot::BotManager;
 use crate::config::AppConfig;
-use crate::event_bus::{BotResponseBus, BotStatusBus, NotifyBus, PostTrackerBus};
+use crate::event_bus::{
+    BotResponseBus, BotStatusBus, EngineReplyBus, NotifyBus, PostTrackerBus,
+};
 use crate::inspector::InspectorWriter;
 use crate::util;
 use anyhow::Result;
@@ -40,6 +42,7 @@ pub async fn run_bot_manager(
     runtime: Option<PythonRuntime>,
     syncs_in_flight: Arc<Mutex<HashSet<String>>>,
     server_messages: ServerMessages,
+    engine_replies: EngineReplyBus,
 ) -> Result<()> {
     let bot_dir = {
         let cfg = config.read().await;
@@ -88,7 +91,8 @@ pub async fn run_bot_manager(
         inspector,
         syncs_in_flight,
     )
-    .with_server_messages(server_messages);
+    .with_server_messages(server_messages)
+    .with_engine_replies(engine_replies);
     let rx = events.subscribe();
     manager.run(rx).await
 }

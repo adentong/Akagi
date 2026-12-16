@@ -39,7 +39,9 @@ use crate::bot::runtime::PythonRuntime;
 use crate::bot::server_message::ServerMessages;
 use crate::bot::sync_guard::SyncGuard;
 use crate::config::AppConfig;
-use crate::event_bus::{BotResponseBus, BotStatusBus, NotifyBus, TrackedEvent};
+use crate::event_bus::{
+    BotResponseBus, BotStatusBus, EngineReply, EngineReplyBus, NotifyBus, TrackedEvent,
+};
 use crate::inspector::InspectorWriter;
 use crate::schema::{BotReaction, BotStatus, InspectorEntry, LoadStage, MjaiEvent, Notification};
 use anyhow::{bail, Context, Result};
@@ -109,6 +111,13 @@ pub struct BotManager {
     syncs_in_flight: Arc<Mutex<HashSet<String>>>,
     /// Inference-server notice sink, handed to the built-in bot.
     server_messages: ServerMessages,
+    /// Optional sink for the history recorder: every engine reply, including
+    /// the reach follow-up, stamped with the index of the event that
+    /// triggered it (0 at `StartGame`, +1 per tracked event).
+    engine_replies: Option<EngineReplyBus>,
+    /// Index of the last tracked event for the current game (see
+    /// `engine_replies`).
+    event_seq: u64,
 }
 
 impl BotManager {
@@ -140,12 +149,21 @@ impl BotManager {
             inspector,
             syncs_in_flight,
             server_messages: ServerMessages::default(),
+            engine_replies: None,
+            event_seq: 0,
         }
     }
 
     /// Route the built-in bot's server notices to `messages` (dropped otherwise).
     pub fn with_server_messages(mut self, messages: ServerMessages) -> Self {
         self.server_messages = messages;
+        self
+    }
+
+    /// Publish every engine reply (the main action plus the reach follow-up,
+    /// when there is one) on `bus` for the history recorder.
+    pub fn with_engine_replies(mut self, bus: EngineReplyBus) -> Self {
+        self.engine_replies = Some(bus);
         self
     }
 
@@ -205,6 +223,17 @@ impl BotManager {
     /// Drive one tracked event through the manager.
     pub async fn handle_tracked(&mut self, tracked: TrackedEvent) -> Result<()> {
         let TrackedEvent { event, can_act } = tracked;
+        // Per-game event index for the history recorder's engine replies:
+        // 0 on StartGame, +1 for every tracked event after it. Every event
+        // advances the counter, including the ones that return early below,
+        // so the index matches the recorder's own event list.
+        let trigger_seq = if matches!(event, MjaiEvent::StartGame { .. }) {
+            self.event_seq = 0;
+            0
+        } else {
+            self.event_seq = self.event_seq.wrapping_add(1);
+            self.event_seq
+        };
         // Kyoku/game boundaries clear the one-shot reach-echo drop: a lost
         // declaration never produces the echo it was waiting for, so the flag
         // must not survive into the next hand and eat a real reach there.
@@ -319,6 +348,10 @@ impl BotManager {
             Err(e) => return Err(self.react_failed(e)),
         };
         let reaction_ms = started.elapsed().as_millis() as u64;
+        // Kept for the history recorder: the follow-up below rewrites
+        // `resp.action` to the fused reach+discard, hiding the first reply.
+        let first_action = resp.action.clone();
+        let first_meta = resp.meta.clone();
 
         // Autoplay reach follow-up (#257). A bot that declares riichi as
         // plain mjai — `reach` with no `pai` — leaves the declaring discard
@@ -337,6 +370,7 @@ impl BotManager {
         // from the runner's view (`drop_next_own_reach`) so it isn't a second
         // reach.
         let mut did_reach_followup = false;
+        let mut follow_reply: Option<(MjaiEvent, Option<serde_json::Value>)> = None;
         if autoplay_enabled {
             if let MjaiEvent::Reach { pai: None, .. } = &resp.action {
                 if let Some(seat) = our_seat {
@@ -345,19 +379,22 @@ impl BotManager {
                         pai: None,
                     };
                     match runner.react(std::slice::from_ref(&reach_ev)).await {
-                        Ok(follow) => match follow.action {
-                            MjaiEvent::Dahai { pai, .. } => {
-                                resp.action = MjaiEvent::Reach {
-                                    actor: seat,
-                                    pai: Some(pai),
-                                };
-                                did_reach_followup = true;
+                        Ok(follow) => {
+                            follow_reply = Some((follow.action.clone(), follow.meta.clone()));
+                            match follow.action {
+                                MjaiEvent::Dahai { pai, .. } => {
+                                    resp.action = MjaiEvent::Reach {
+                                        actor: seat,
+                                        pai: Some(pai),
+                                    };
+                                    did_reach_followup = true;
+                                }
+                                other => warn!(
+                                    "bot manager: reach follow-up returned {other:?}, not a dahai; \
+                                     leaving the reach unresolved (autoplay will decline it)"
+                                ),
                             }
-                            other => warn!(
-                                "bot manager: reach follow-up returned {other:?}, not a dahai; \
-                                 leaving the reach unresolved (autoplay will decline it)"
-                            ),
-                        },
+                        }
                         // A reply that arrives after a timeout would be read as
                         // the answer to the next decision.
                         Err(e) => return Err(self.react_failed(e.context("reach follow-up"))),
@@ -396,6 +433,30 @@ impl BotManager {
         // MjaiEvent::None still goes on the bus — downstream consumers
         // decide whether to render. Centralizes the "skip" decision.
         let _ = self.out_tx.send(resp);
+
+        // History recorder: every engine reply for this decision, including
+        // the reach follow-up's discard choice, anchored to the event that
+        // triggered it.
+        if let Some(bus) = &self.engine_replies {
+            let bot = self.active_name.clone();
+            let end_of_game = matches!(event, MjaiEvent::EndGame { .. });
+            let _ = bus.send(EngineReply {
+                trigger_seq,
+                bot: bot.clone(),
+                action: first_action,
+                meta: first_meta,
+                end_of_game,
+            });
+            if let Some((action, meta)) = follow_reply {
+                let _ = bus.send(EngineReply {
+                    trigger_seq,
+                    bot,
+                    action,
+                    meta,
+                    end_of_game: false,
+                });
+            }
+        }
 
         if matches!(event, MjaiEvent::EndGame { .. }) {
             // Drain runner cleanly (writes end_game to stdin internally
@@ -1949,5 +2010,64 @@ mod tests {
             !mgr.drop_next_own_reach,
             "a kyoku boundary clears a stale drop flag"
         );
+    }
+
+    #[tokio::test]
+    async fn engine_reply_bus_gets_first_and_reach_followup_replies() {
+        let meta1 = serde_json::json!({"show": {"title": "first"}});
+        let meta2 = serde_json::json!({"show": {"title": "follow"}});
+        let first = BotResponse {
+            action: MjaiEvent::Reach {
+                actor: 2,
+                pai: None,
+            },
+            meta: Some(meta1.clone()),
+            own_tsumo_seq: None,
+        };
+        let second = BotResponse {
+            action: MjaiEvent::Dahai {
+                actor: 2,
+                pai: "3p".into(),
+                tsumogiri: false,
+            },
+            meta: Some(meta2.clone()),
+            own_tsumo_seq: None,
+        };
+        let (mgr, _calls, _resp_rx, _status_rx, _notify_rx) =
+            manager_with_mock(vec![first, second]);
+        mgr.config.write().await.autoplay.enabled = true;
+        let bus = crate::event_bus::engine_reply_bus();
+        let mut rx = bus.subscribe();
+        let mut mgr = mgr.with_engine_replies(bus);
+
+        mgr.handle(our_tsumo()).await.unwrap();
+
+        let a = rx.try_recv().expect("first reply");
+        let b = rx.try_recv().expect("reach follow-up reply");
+        assert_eq!(a.trigger_seq, 1, "first tracked event after seq 0");
+        assert_eq!(b.trigger_seq, a.trigger_seq);
+        assert_eq!(a.bot, "mock");
+        assert!(!a.end_of_game && !b.end_of_game);
+        assert!(matches!(a.action, MjaiEvent::Reach { pai: None, .. }));
+        assert_eq!(a.meta, Some(meta1));
+        assert!(matches!(b.action, MjaiEvent::Dahai { ref pai, .. } if pai == "3p"));
+        assert_eq!(b.meta, Some(meta2));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn engine_reply_for_end_game_is_marked_as_end_of_game() {
+        let (mgr, _calls, _resp_rx, _status_rx, _notify_rx) = manager_with_mock(vec![]);
+        let bus = crate::event_bus::engine_reply_bus();
+        let mut rx = bus.subscribe();
+        let mut mgr = mgr.with_engine_replies(bus);
+
+        mgr.handle(MjaiEvent::confirmed_game(None, None))
+            .await
+            .unwrap();
+
+        let r = rx.try_recv().expect("end reply");
+        assert!(r.end_of_game);
+        assert!(matches!(r.action, MjaiEvent::None));
     }
 }

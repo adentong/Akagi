@@ -1,0 +1,11 @@
+{
+  "identifier": "review",
+  "description": "Permissions for the History review window: it listens for `review-target` when another game is opened from the main window, and calls the review_* commands.",
+  "windows": ["review"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:default",
+    "core:webview:default"
+  ]
+}
