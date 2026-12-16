@@ -12,6 +12,7 @@ pub mod ipc;
 pub mod logger;
 pub mod platform;
 pub mod proxy;
+pub mod review;
 pub mod schema;
 pub mod updater;
 pub mod util;
@@ -85,6 +86,7 @@ pub fn run() {
     let capture_status_bus = event_bus::capture_status_bus();
     let notify_bus = event_bus::notify_bus();
     let post_tracker_bus = event_bus::post_tracker_bus();
+    let engine_reply_bus = event_bus::engine_reply_bus();
 
     let bot_enabled = cfg.bot.enabled;
     let proxy_enabled = cfg.proxy.enabled;
@@ -143,6 +145,7 @@ pub fn run() {
                     post_tracker_bus.clone(),
                     bot_response_bus.clone(),
                     bot_status_bus.clone(),
+                    engine_reply_bus.clone(),
                     capture_status_bus.clone(),
                     notify_bus.clone(),
                     game_tracker,
@@ -177,6 +180,9 @@ pub fn run() {
                             if let Err(e) = ipc::overlay::close(&handle) {
                                 warn!("overlay: could not close with the main window: {e}");
                             }
+                            if let Err(e) = ipc::review_window::close(&handle) {
+                                warn!("history: could not close the review window: {e}");
+                            }
                         }
                     });
                 }
@@ -194,6 +200,16 @@ pub fn run() {
                         .clone()
                         .reset_each_game(mjai_bus.subscribe()),
                 );
+
+                // History recorder: buffers every tracked event and the bot's
+                // engine replies; saves complete games the bot watched to
+                // `<config_dir>/review/`.
+                tauri::async_runtime::spawn(crate::review::recorder::run(
+                    state.review_store.clone(),
+                    state.config.clone(),
+                    post_tracker_bus.subscribe(),
+                    engine_reply_bus.subscribe(),
+                ));
 
                 // Majsoul mouse calibration. Runs regardless of
                 // `autoplay.enabled`: calibrating is the user playing with
@@ -220,6 +236,7 @@ pub fn run() {
                     let rt = runtime.clone();
                     let syncs = state.syncs_in_flight.clone();
                     let server_messages = state.server_messages.clone();
+                    let engine_replies = engine_reply_bus.clone();
                     state
                         .bot_manager_started
                         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -234,6 +251,7 @@ pub fn run() {
                             rt,
                             syncs,
                             server_messages,
+                            engine_replies,
                         )
                         .await
                         {

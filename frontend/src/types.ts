@@ -423,3 +423,58 @@ export type Snapshot = {
   log_dir: string
 }
 
+// ---------- History / review ----------
+
+/** One entry in the History list (`src/review/types.rs::GameSummary`). */
+export type HistoryGameSummary = {
+  id: string
+  /** RFC 3339 local timestamps. */
+  started_at: string
+  ended_at: string
+  platform: PlatformKind
+  num_players: number
+  our_seat: number | null
+  names: string[]
+  final_scores: number[] | null
+  final_ranks: number[] | null
+  our_rank: number | null
+  bot: string
+  /** Model that answered, when the bot's card title named one. */
+  model?: string | null
+  /** Percent of decisions matching the bot's top suggestion, 1 decimal. */
+  match_rate?: number | null
+  event_count: number
+  decision_count: number
+}
+
+export type EngineItem = {
+  label: string
+  type?: string
+  pais?: string[]
+  prob?: number
+  value?: string
+}
+
+export type EngineReply = {
+  title?: string
+  action: MjaiEvent
+  items: EngineItem[]
+}
+
+export type ReviewDecision = {
+  /** Index into `events` of the event that triggered the decision. */
+  step: number
+  replies: EngineReply[]
+  /** What the player actually played; empty means pass. */
+  chosen: MjaiEvent[]
+  /** Per reply: index of the item matching `chosen`, if present. */
+  chosen_index: (number | null)[]
+}
+
+/** What the review window loads (`GameDetail` flattened). */
+export type HistoryGameDetail = {
+  summary: HistoryGameSummary
+  events: MjaiEvent[]
+  decisions: ReviewDecision[]
+  notes: Record<string, string>
+}

@@ -1,5 +1,6 @@
 import {
   Bot,
+  History,
   LayoutDashboard,
   Settings as SettingsIcon,
   type LucideIcon,
@@ -35,6 +36,7 @@ export function getMenuList(t: Translate): MenuGroup[] {
       menus: [
         { href: '/', label: t('nav.overview'), icon: LayoutDashboard },
         { href: '/bots', label: t('nav.bots'), icon: Bot },
+        { href: '/history', label: t('nav.history'), icon: History },
         { href: '/settings', label: t('nav.settings'), icon: SettingsIcon },
       ],
     },

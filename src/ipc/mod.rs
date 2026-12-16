@@ -41,6 +41,7 @@
 pub mod capture_supervisor;
 pub mod commands;
 pub mod overlay;
+pub mod review_window;
 pub mod state;
 
 pub use state::AppState;

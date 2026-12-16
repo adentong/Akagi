@@ -8,11 +8,13 @@ import './stores/themeStore'
 import App from './App.tsx'
 import { Overview } from '@/routes/Overview'
 import { Bots } from '@/routes/Bots'
+import { GameHistory } from '@/routes/GameHistory'
 import { Settings } from '@/routes/Settings'
 import { Setup } from '@/routes/Setup'
 import { Overlay } from '@/routes/Overlay'
+import { ReviewWindow } from '@/routes/ReviewWindow'
 import { HAS_TAURI, invoke } from '@/lib/tauri'
-import { isOverlayWindow } from '@/lib/window'
+import { isOverlayWindow, isReviewWindow } from '@/lib/window'
 import type { AppConfig } from '@/types'
 
 // Loader on the protected branch: bounce to /setup when first_run_completed
@@ -39,10 +41,14 @@ const router = createHashRouter([
     children: [
       { index: true, element: <Overview /> },
       { path: 'bots', element: <Bots /> },
+      { path: 'history', element: <GameHistory /> },
       { path: 'settings', element: <Settings /> },
     ],
   },
 ])
+
+// Disable the webview context menu everywhere in the app.
+window.addEventListener('contextmenu', (event) => event.preventDefault(), true)
 
 // Both windows load this same bundle; the window label decides which root gets
 // mounted. The overlay skips the router entirely — it has exactly one screen,
@@ -56,6 +62,13 @@ if (isOverlayWindow()) {
   root.render(
     <StrictMode>
       <Overlay />
+    </StrictMode>,
+  )
+} else if (isReviewWindow()) {
+  // The review window also skips the router: one game, one screen, no sidebar.
+  root.render(
+    <StrictMode>
+      <ReviewWindow />
     </StrictMode>,
   )
 } else {
