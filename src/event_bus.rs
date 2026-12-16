@@ -36,6 +36,27 @@ pub type BotResponseBus = broadcast::Sender<BotResponse>;
 /// Fan-out for `BotStatus` lifecycle transitions.
 pub type BotStatusBus = broadcast::Sender<BotStatus>;
 
+/// One engine reply from the active bot for a decision window, for the
+/// history recorder. Unlike [`BotResponseBus`], which carries the single
+/// action autoplay acts on, every reply is published here — including the
+/// reach follow-up's discard choice — stamped with the index (within the
+/// current game, starting at 0 on `StartGame`) of the tracked event that
+/// triggered it.
+#[derive(Debug, Clone)]
+pub struct EngineReply {
+    pub trigger_seq: u64,
+    pub bot: String,
+    pub action: MjaiEvent,
+    pub meta: Option<serde_json::Value>,
+    /// Set on the reply to `EndGame`: the bot manager processes events in
+    /// order, so this reply is sent after every reply for the game and tells
+    /// the recorder the record is complete.
+    pub end_of_game: bool,
+}
+
+/// Fan-out for [`EngineReply`]s from the active bot.
+pub type EngineReplyBus = broadcast::Sender<EngineReply>;
+
 /// Fan-out for `CaptureStatus` lifecycle transitions.
 pub type CaptureStatusBus = broadcast::Sender<CaptureStatus>;
 
@@ -98,6 +119,11 @@ pub fn bot_response_bus() -> BotResponseBus {
 
 pub fn bot_status_bus() -> BotStatusBus {
     let (tx, _rx) = broadcast::channel(STATUS_CAPACITY);
+    tx
+}
+
+pub fn engine_reply_bus() -> EngineReplyBus {
+    let (tx, _rx) = broadcast::channel(DEFAULT_CAPACITY);
     tx
 }
 

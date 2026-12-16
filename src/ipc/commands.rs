@@ -267,6 +267,7 @@ pub async fn update_config(
         let rt = state.runtime.clone();
         let syncs = state.syncs_in_flight.clone();
         let server_messages = state.server_messages.clone();
+        let engine_replies = state.engine_reply_bus.clone();
         let started_flag = state.bot_manager_started.clone();
         tauri::async_runtime::spawn(async move {
             if let Err(e) = crate::bot::run_bot_manager(
@@ -279,6 +280,7 @@ pub async fn update_config(
                 rt,
                 syncs,
                 server_messages,
+                engine_replies,
             )
             .await
             {
@@ -803,6 +805,75 @@ pub async fn finish_mouse_calibration(
     .await
 }
 
+// ---------- History / review ----------
+
+#[tauri::command]
+pub async fn review_list_games(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<crate::review::GameSummary>> {
+    let store = state.review_store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.list())
+        .await
+        .map_err(|e| format!("history list join: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn review_load_game(
+    id: String,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<crate::review::GameDetail>> {
+    let store = state.review_store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.load(&id))
+        .await
+        .map_err(|e| format!("history load join: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn review_save_note(
+    id: String,
+    step: usize,
+    text: String,
+    state: State<'_, AppState>,
+) -> CmdResult<()> {
+    let store = state.review_store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.save_note(&id, step, &text))
+        .await
+        .map_err(|e| format!("history note join: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn review_delete_game(id: String, state: State<'_, AppState>) -> CmdResult<()> {
+    let store = state.review_store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.delete(&id))
+        .await
+        .map_err(|e| format!("history delete join: {e}"))?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Open (or focus) the review window on a game.
+#[tauri::command]
+pub async fn review_open_game(
+    id: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> CmdResult<()> {
+    crate::ipc::review_window::open(&app, state.review_target.clone(), id);
+    Ok(())
+}
+
+/// The game the review window should show; read by the window on mount.
+#[tauri::command]
+pub async fn review_target(state: State<'_, AppState>) -> CmdResult<Option<String>> {
+    Ok(state
+        .review_target
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone()))
+}
+
 /// Opens an `http(s)://` URL in the user's default browser. Used by the
 /// first-run wizard's GitHub / Discord links and the purchase flow's PayPal
 /// approve page — Tauri 2's webview won't reliably honour `target="_blank"`
@@ -1218,6 +1289,12 @@ macro_rules! ipc_handlers {
             $crate::ipc::commands::start_mouse_calibration,
             $crate::ipc::commands::cancel_mouse_calibration,
             $crate::ipc::commands::finish_mouse_calibration,
+            $crate::ipc::commands::review_list_games,
+            $crate::ipc::commands::review_load_game,
+            $crate::ipc::commands::review_save_note,
+            $crate::ipc::commands::review_delete_game,
+            $crate::ipc::commands::review_open_game,
+            $crate::ipc::commands::review_target,
             $crate::ipc::commands::check_for_update,
             $crate::ipc::commands::apply_update,
             $crate::ipc::commands::native_api_redeem,

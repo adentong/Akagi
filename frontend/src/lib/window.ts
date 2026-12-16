@@ -4,6 +4,9 @@ import { HAS_TAURI } from '@/lib/tauri'
 /** Label of the always-on-top suggestion overlay. Mirrors `ipc::overlay::LABEL`. */
 export const OVERLAY_LABEL = 'overlay'
 
+/** Label of the History review window. Mirrors `ipc::review_window::LABEL`. */
+export const REVIEW_LABEL = 'review'
+
 /**
  * Which window is this document running in?
  *
@@ -23,4 +26,8 @@ export function currentWindowLabel(): string {
 
 export function isOverlayWindow(): boolean {
   return currentWindowLabel() === OVERLAY_LABEL
+}
+
+export function isReviewWindow(): boolean {
+  return currentWindowLabel() === REVIEW_LABEL
 }
