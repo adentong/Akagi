@@ -264,6 +264,7 @@ mod tests {
             });
             exchange.body = Some(crate::schema::HttpBody {
                 text: Some("fake-body".into()),
+                base64: None,
                 bytes: Some(9),
                 skipped: None,
             });

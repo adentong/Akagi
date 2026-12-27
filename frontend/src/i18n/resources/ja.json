@@ -200,6 +200,11 @@
       },
       "inter_game_delay": "局間待機（ミリ秒）",
       "queue_room": "部屋",
+      "queue_room_bronze": "ブロンズ",
+      "queue_room_silver": "シルバー",
+      "queue_room_gold": "ゴールド",
+      "queue_room_platinum": "プラチナ",
+      "queue_room_radiant": "レディアント",
       "queue_game_type": "対局の長さ",
       "queue_game_type_east_only": "東風戦",
       "queue_game_type_hanchan": "半荘戦",
@@ -209,7 +214,8 @@
       "session_stop": "停止",
       "session_started": "自動対局セッションを開始しました",
       "session_running": "セッション実行中——完了局数：{{count}}",
-      "session_idle": "Riichi City 自動マッチング：N局を連続でプレイ（空欄で無限）。各局の終了後に次のマッチを自動で募集します。"
+      "session_idle": "Riichi City 自動マッチング：N局を連続でプレイ（空欄で無限）。各局の終了後に次のマッチを自動で募集します。",
+      "session_idle_holo": "HoloMahjong 自動マッチング：N局を連続でプレイ（空欄で無限）。各局の終了後に次のマッチを自動で募集します。"
     },
     "overlay": "推奨オーバーレイ",
     "overlay_enabled": "オーバーレイウィンドウを表示",

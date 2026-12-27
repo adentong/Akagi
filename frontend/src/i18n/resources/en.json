@@ -200,6 +200,11 @@
       },
       "inter_game_delay": "Inter-game delay (ms)",
       "queue_room": "Room",
+      "queue_room_bronze": "Bronze",
+      "queue_room_silver": "Silver",
+      "queue_room_gold": "Gold",
+      "queue_room_platinum": "Platinum",
+      "queue_room_radiant": "Radiant",
       "queue_game_type": "Game length",
       "queue_game_type_east_only": "East only",
       "queue_game_type_hanchan": "Hanchan",
@@ -209,7 +214,8 @@
       "session_stop": "Stop",
       "session_started": "Autoplay session started",
       "session_running": "Session running — games played: {{count}}",
-      "session_idle": "Riichi City auto-queue: play N games back to back (leave empty for endless), with the next match queued automatically after each game."
+      "session_idle": "Riichi City auto-queue: play N games back to back (leave empty for endless), with the next match queued automatically after each game.",
+      "session_idle_holo": "HoloMahjong auto-queue: play N games back to back (leave empty for endless), with the next match queued automatically after each game."
     },
     "overlay": "Suggestion overlay",
     "overlay_enabled": "Show overlay window",

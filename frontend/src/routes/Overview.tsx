@@ -46,7 +46,9 @@ export function Overview() {
         </header>
         <div className="flex flex-wrap items-center gap-2">
           <OverlayToggle />
-          {platformKind === 'RiichiCity' && <FullAutoDialog />}
+          {(platformKind === 'RiichiCity' || platformKind === 'HoloMahjong') && (
+            <FullAutoDialog />
+          )}
         </div>
       </div>
 

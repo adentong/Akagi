@@ -158,7 +158,13 @@ After a `CONNECT`, hudsucker understands HTTP/1 and TLS and tunnels anything
 else blind. HoloMahjong's battle server speaks gRPC over cleartext HTTP/2, so
 when that platform is selected `handle_request` answers every `CONNECT` itself
 (`take_over_connect`, the same `hyper::upgrade::on` + `200` hudsucker's own
-`process_connect` uses) and `serve_tunnel` relays it:
+`process_connect` uses) and `serve_tunnel` relays it. The exception is
+HoloMahjong's lobby/platform hosts (`*.holo-jong.com`, `aptk.ws.pgosglobal.com`,
+`aptk.client.pgosglobal.com`, `aptk-bk.client.pgosglobal.com`): those CONNECTs
+are left for hudsucker to MITM, and their exchanges are recorded (full
+headers/bodies under `sensitive/`, including MessagePack bodies as base64, and
+a redacted `akagi_holo_lobby` note in the shareable timeline) with the game
+client needing to trust the Akagi CA for them.
 
 - It dials the target, then reads the client's first bytes — until they
   can no longer be a split HTTP/2 preface, the server speaks first, or 3 s
@@ -172,8 +178,9 @@ when that platform is selected `handle_request` answers every `CONNECT` itself
   token). A tap that loses track stops decoding that direction and logs why;
   the tunnel keeps relaying.
 - Any other tunnel, TLS included, is relayed untouched with an
-  `akagi_bypass` note on the timeline. Nothing is MITM'd for this platform,
-  so the game does not need to trust the CA.
+  `akagi_bypass` note on the timeline. Apart from the lobby hosts above,
+  nothing is MITM'd for this platform, so the game does not need to trust the
+  CA for battle or telemetry traffic.
 
 ### Splicing autoplay's calls
 

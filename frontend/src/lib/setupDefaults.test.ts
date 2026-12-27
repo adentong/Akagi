@@ -91,6 +91,11 @@ function makeConfig(over: {
         galaxy_fallback_sun: false,
         inter_game_delay_ms: 0,
       },
+      holomahjong: {
+        room: 'gold',
+        game_type: 'east_only',
+        inter_game_delay_ms: 0,
+      },
     },
     overlay: { enabled: true, top_n: 3, opacity: 1, always_on_top: true },
     network: { github_mirror_mode: 'auto', github_custom_mirror: '' },

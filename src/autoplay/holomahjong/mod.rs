@@ -10,7 +10,9 @@
 //! [`link::Window`], and only with what that window allows: a call goes out
 //! as one of the meld strings the server offered, never one composed here.
 
+pub mod client;
 pub mod link;
+pub mod lobby;
 
 use crate::autoplay::platform::ActionContext;
 use crate::autoplay::wire::{decision_kind, is_our_decision, pre_delay};

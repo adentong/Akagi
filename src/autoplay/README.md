@@ -205,6 +205,26 @@ server at once, so a turn still open 3 s after sending is logged as not taken
 (the server then acts for us at its deadline). A claim stays open while other
 seats decide theirs and is not checked.
 
+Full-auto (`holomahjong::lobby` + `holomahjong::client`) drives the running
+client's own ranked-match UI. On the Home screen it clicks `Rank Match`, picks
+the configured room tab, and clicks the configured 4-player East/Hanchan
+mode card; the proxy observes the client's own
+`/mahjong/getmahjongplayingcount` request to confirm the Rank Match screen
+opened, and WebSocket `DescribeMatchmakingBody` pushes to follow the client's
+ticket (the server cancels a searching ticket after about 60 s,
+`searching_timeout_limit`). When a ticket is canceled/times out, the failure
+dialog is dismissed and the mode card is clicked again until a match
+completes, the user stops the session, or the 10-minute queue timeout fires.
+When a ticket completes, the client enters the match itself through its normal
+matchmaking flow. After a game the score screen's OK/Next button is clicked,
+then the rewards screen's rightmost End button until blue-api home activity
+(or `/dsm/describe_battle`) shows the client is back in OutGame, and the next
+queue starts from the Home screen. The proxy taps the client's cleartext
+HTTP/2 gRPC hub into the normal bridge/autoplay path and splices the bot's
+`Select*` calls. No restart, screen capture, direct matchmaking API calls, or
+client memory patching is involved; the game client must be open at the Home
+screen when a session starts.
+
 ## The delay model (`delay/`)
 
 `delay::decide` computes a target **total** thinking time for the

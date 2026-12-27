@@ -100,6 +100,7 @@ Autoplay (Riichi City full-auto sessions):
 | `autoplay_session_stop` | —              | session status           | Stop the running session |
 | `autoplay_session_status` | —            | session status           | Polled by the FullAutoDialog |
 | `riichi_city_available_rooms` | —        | `{ rooms: string[] }`    | Rank-gated room list from the lobby API |
+| `holo_available_rooms` | —                | `{ rooms: string[], grade: number }` | Rank-gated HoloMahjong room list from the captured 4-player rank header |
 
 Status / updates / cloud API:
 

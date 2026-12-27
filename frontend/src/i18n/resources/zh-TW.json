@@ -200,6 +200,11 @@
       },
       "inter_game_delay": "局間間隔（毫秒）",
       "queue_room": "房間",
+      "queue_room_bronze": "青銅",
+      "queue_room_silver": "白銀",
+      "queue_room_gold": "黃金",
+      "queue_room_platinum": "鉑金",
+      "queue_room_radiant": "璀璨",
       "queue_game_type": "對局長度",
       "queue_game_type_east_only": "東風戰",
       "queue_game_type_hanchan": "半莊戰",
@@ -209,7 +214,8 @@
       "session_stop": "停止",
       "session_started": "自動對局會話已開始",
       "session_running": "會話進行中——已完成局數：{{count}}",
-      "session_idle": "麻雀一番街自動排賽：連續打 N 局（留空為無限），每局結束後自動排下一局。"
+      "session_idle": "麻雀一番街自動排賽：連續打 N 局（留空為無限），每局結束後自動排下一局。",
+      "session_idle_holo": "HoloMahjong 自動排賽：連續打 N 局（留空為無限），每局結束後自動排下一局。"
     },
     "overlay": "建議懸浮視窗",
     "overlay_enabled": "顯示懸浮視窗",

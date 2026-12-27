@@ -13,12 +13,23 @@ message of the game in both directions. The server address changes from game to
 game; the lobby hands it out just before the match.
 
 hudsucker cannot look inside such a tunnel (after a `CONNECT` it only knows
-HTTP/1 and TLS), so for this platform the proxy answers every `CONNECT` itself
-(`proxy::handler::serve_tunnel`): a tunnel whose first bytes are the HTTP/2
-client preface is relayed through `proxy::h2c`, which yields complete gRPC
-messages, and everything else — the lobby's HTTPS included — is relayed
-untouched and noted on the Inspector timeline as not inspected. No TLS is
-intercepted, so the client does not need to trust Akagi's CA.
+HTTP/1 and TLS), so for this platform the proxy answers `CONNECT` itself
+(`proxy::handler::serve_tunnel`) for everything except the lobby hosts
+(`*.holo-jong.com`). A tunnel whose first bytes are the HTTP/2 client preface
+is relayed through `proxy::h2c`, which yields complete gRPC messages; any
+other non-lobby tunnel, TLS included, is relayed untouched and noted on the
+Inspector timeline as not inspected.
+
+The `*.holo-jong.com` lobby hosts and Aiming's platform hosts
+(`aptk.ws.pgosglobal.com`, `aptk.client.pgosglobal.com`,
+`aptk-bk.client.pgosglobal.com`) are instead MITM'd (so the client has to
+trust Akagi's CA for them). Their requests and responses are captured for
+full-auto's UI automation: full headers, query strings and bodies
+(MessagePack bodies as base64) live under `sensitive/inspector.jsonl`; the
+shareable timeline only carries an `akagi_holo_lobby` note with the content
+withheld. Persistent HTTP/2 streams appear as individual exchanges, and lobby
+WebSocket frames follow the same sensitive capture path as other non-hub
+frames.
 
 The game has no proxy setting of its own; its TCP has to be redirected to
 Akagi's HTTP proxy (`[proxy] addr`) as `CONNECT`s — a per-process redirector on

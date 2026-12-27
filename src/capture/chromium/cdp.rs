@@ -924,6 +924,7 @@ async fn attach_page(
                             // Say so rather than look like there was none.
                             body: Some(HttpBody {
                                 text: None,
+                                base64: None,
                                 bytes: None,
                                 skipped: Some(
                                     "not captured on the chromium backend".to_string(),

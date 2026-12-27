@@ -63,6 +63,8 @@ chromiumoxide = "0.9.1"
 rand = "0.9"
 http = "1"
 http-body-util = "0.1.4"
+bytes = "1"
+h2 = "0.4"
 form_urlencoded = "1.2.2"
 # Tenhou `<UN/>` roster names are bare percent-encoded UTF-8 (no `+`-as-space
 # form semantics, so `form_urlencoded` would be wrong for them).

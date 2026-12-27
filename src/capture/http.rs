@@ -51,6 +51,7 @@
 //! `will_be_answered_by_handle_response` there.
 
 use crate::schema::{HttpBody, HttpHeader};
+use base64::Engine as _;
 use http::{HeaderMap, HeaderValue};
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -108,11 +109,13 @@ impl BodyPlan {
             BodyPlan::None => None,
             BodyPlan::Capture { len } => Some(HttpBody {
                 text: None,
+                base64: None,
                 bytes: Some(len),
                 skipped: Some("body capture failed".to_string()),
             }),
             BodyPlan::Skip { reason, len } => Some(HttpBody {
                 text: None,
+                base64: None,
                 bytes: len,
                 skipped: Some(reason),
             }),
@@ -169,9 +172,76 @@ pub fn plan_body(headers: &HeaderMap<HeaderValue>, policy: &HttpCapturePolicy) -
     }
 }
 
+/// Like [`plan_body`], but for HTTP/2 responses where a textual body can be
+/// sent without a content-length (it ends at END_STREAM). A request's missing
+/// framing headers still mean no body.
+pub fn plan_stream_body(headers: &HeaderMap<HeaderValue>, policy: &HttpCapturePolicy) -> BodyPlan {
+    match plan_body(headers, policy) {
+        BodyPlan::None
+            if policy.bodies
+                && header_str(headers, "content-type").is_some_and(is_textual) =>
+        {
+            BodyPlan::Capture { len: 0 }
+        }
+        other => other,
+    }
+}
+
 fn is_textual(content_type: &str) -> bool {
     let ct = content_type.trim().to_ascii_lowercase();
     TEXTUAL_TYPES.iter().any(|t| ct.starts_with(t))
+}
+
+fn is_holo_body_type(content_type: &str) -> bool {
+    if is_textual(content_type) {
+        return true;
+    }
+    let ct = content_type.trim().to_ascii_lowercase();
+    ct.starts_with("application/x-msgpack") || ct.starts_with("application/msgpack")
+}
+
+/// Body planning for HoloMahjong's captured platform APIs: JSON/text plus
+/// MessagePack, including HTTP/2 bodies without a content-length.
+pub fn plan_holo_body(headers: &HeaderMap<HeaderValue>, policy: &HttpCapturePolicy) -> BodyPlan {
+    let len: Option<usize> = header_str(headers, "content-length").and_then(|v| v.parse().ok());
+    if len == Some(0) {
+        return BodyPlan::None;
+    }
+    if !policy.bodies {
+        return BodyPlan::Skip {
+            reason: "body capture is off".to_string(),
+            len,
+        };
+    }
+    let Some(len) = len else {
+        if headers.get("transfer-encoding").is_some() {
+            return BodyPlan::Skip {
+                reason: "chunked transfer-encoding".to_string(),
+                len: None,
+            };
+        }
+        if header_str(headers, "content-type").is_some_and(is_holo_body_type) {
+            return BodyPlan::Capture { len: 0 };
+        }
+        return BodyPlan::None;
+    };
+    if len > policy.max_body_bytes {
+        return BodyPlan::Skip {
+            reason: format!("{len} bytes exceeds the {}-byte cap", policy.max_body_bytes),
+            len: Some(len),
+        };
+    }
+    match header_str(headers, "content-type") {
+        Some(ct) if is_holo_body_type(ct) => BodyPlan::Capture { len },
+        Some(ct) => BodyPlan::Skip {
+            reason: format!("content-type {}", ct.split(';').next().unwrap_or(ct).trim()),
+            len: Some(len),
+        },
+        None => BodyPlan::Skip {
+            reason: "no content-type".to_string(),
+            len: Some(len),
+        },
+    }
 }
 
 /// Turn buffered bytes into the stored record.
@@ -186,15 +256,26 @@ pub fn body_record(bytes: &[u8], headers: &HeaderMap<HeaderValue>) -> HttpBody {
         if !enc.is_empty() && !enc.eq_ignore_ascii_case("identity") {
             return HttpBody {
                 text: None,
+                base64: None,
                 bytes: Some(bytes.len()),
                 skipped: Some(format!("content-encoding {enc}")),
             };
         }
     }
-    HttpBody {
-        text: Some(String::from_utf8_lossy(bytes).into_owned()),
-        bytes: Some(bytes.len()),
-        skipped: None,
+    if header_str(headers, "content-type").is_some_and(|ct| !is_textual(ct)) {
+        HttpBody {
+            text: None,
+            base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+            bytes: Some(bytes.len()),
+            skipped: None,
+        }
+    } else {
+        HttpBody {
+            text: Some(String::from_utf8_lossy(bytes).into_owned()),
+            base64: None,
+            bytes: Some(bytes.len()),
+            skipped: None,
+        }
     }
 }
 
@@ -224,17 +305,28 @@ pub struct InFlight {
     pub method: String,
     pub url: String,
     pub host: String,
+    /// Whether the request was recorded, so its response should be too even
+    /// when `record_all` is off.
+    pub record: bool,
 }
 
 impl ExchangePairing {
     /// Register a request and get its exchange id.
-    pub fn open(&self, client: SocketAddr, method: &str, url: &str, host: &str) -> String {
+    pub fn open(
+        &self,
+        client: SocketAddr,
+        method: &str,
+        url: &str,
+        host: &str,
+        record: bool,
+    ) -> String {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let entry = InFlight {
             id: id.clone(),
             method: method.to_string(),
             url: url.to_string(),
             host: host.to_string(),
+            record,
         };
         self.inflight
             .lock()
@@ -363,6 +455,34 @@ mod tests {
     fn a_get_with_no_framing_headers_has_no_body() {
         let h = headers(&[("user-agent", "BestHTTP")]);
         assert_eq!(plan_body(&h, &HttpCapturePolicy::default()), BodyPlan::None);
+        assert_eq!(
+            plan_stream_body(&h, &HttpCapturePolicy::default()),
+            BodyPlan::None
+        );
+    }
+
+    #[test]
+    fn an_h2_textual_stream_without_length_is_captured() {
+        let h = headers(&[("content-type", "application/json")]);
+        assert_eq!(plan_body(&h, &HttpCapturePolicy::default()), BodyPlan::None);
+        assert_eq!(
+            plan_stream_body(&h, &HttpCapturePolicy::default()),
+            BodyPlan::Capture { len: 0 }
+        );
+    }
+
+    #[test]
+    fn holo_msgpack_bodies_are_captured_as_base64() {
+        let h = headers(&[("content-type", "application/x-msgpack")]);
+        assert_eq!(plan_body(&h, &HttpCapturePolicy::default()), BodyPlan::None);
+        assert_eq!(
+            plan_holo_body(&h, &HttpCapturePolicy::default()),
+            BodyPlan::Capture { len: 0 }
+        );
+        let rec = body_record(&[0x80, 0x01], &h);
+        assert!(rec.text.is_none());
+        assert_eq!(rec.base64.as_deref(), Some("gAE="));
+        assert_eq!(rec.bytes, Some(2));
     }
 
     #[test]
@@ -416,9 +536,9 @@ mod tests {
         let p = ExchangePairing::default();
         let a = addr(1);
         let b = addr(2);
-        let id_a1 = p.open(a, "GET", "http://x/1", "x");
-        let id_b1 = p.open(b, "GET", "http://y/1", "y");
-        let id_a2 = p.open(a, "GET", "http://x/2", "x");
+        let id_a1 = p.open(a, "GET", "http://x/1", "x", false);
+        let id_b1 = p.open(b, "GET", "http://y/1", "y", false);
+        let id_a2 = p.open(a, "GET", "http://x/2", "x", false);
 
         // Each connection has its own queue.
         assert_eq!(p.close(a, false).unwrap().id, id_a1);
@@ -431,11 +551,12 @@ mod tests {
     fn paired_response_learns_the_request_it_answers() {
         let p = ExchangePairing::default();
         let a = addr(3);
-        p.open(a, "POST", "https://x/api", "x");
+        p.open(a, "POST", "https://x/api", "x", true);
         let claimed = p.close(a, false).expect("should pair");
         assert_eq!(claimed.method, "POST");
         assert_eq!(claimed.url, "https://x/api");
         assert_eq!(claimed.host, "x");
+        assert!(claimed.record);
     }
 
     /// The reason this is not a plain FIFO: over HTTP/2 many requests
@@ -446,7 +567,7 @@ mod tests {
     fn multiplexed_responses_are_left_unpaired() {
         let p = ExchangePairing::default();
         let a = addr(4);
-        p.open(a, "GET", "http://x/1", "x");
+        p.open(a, "GET", "http://x/1", "x", false);
         assert!(p.close(a, true).is_none());
         // …and the request is still pending, not consumed by the attempt.
         assert!(p.close(a, false).is_some());
@@ -456,7 +577,7 @@ mod tests {
     fn forgetting_a_connection_drops_its_pending_requests() {
         let p = ExchangePairing::default();
         let a = addr(5);
-        p.open(a, "GET", "http://x/1", "x");
+        p.open(a, "GET", "http://x/1", "x", false);
         p.forget(a);
         assert!(p.close(a, false).is_none());
     }

@@ -118,10 +118,13 @@ pub struct HttpBody {
     /// The body as text, when we kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Binary body bytes as base64, when kept (e.g. MessagePack bodies).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
     /// Length on the wire, before any content-encoding was undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<usize>,
-    /// Why `text` is absent. `None` means the body was captured whole.
+    /// Why `text`/`base64` is absent. `None` means the body was captured whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
 }
@@ -280,7 +283,7 @@ impl InspectorEntry {
             if !recognized {
                 exchange.url = crate::util::redact_query(&exchange.url).into_owned();
                 if let Some(body) = &mut exchange.body {
-                    if body.text.take().is_some() {
+                    if body.text.take().is_some() || body.base64.take().is_some() {
                         body.skipped = Some(WITHHELD.to_string());
                     }
                 }
@@ -432,6 +435,7 @@ mod tests {
                 headers: Vec::new(),
                 body: Some(HttpBody {
                     text: None,
+                    base64: None,
                     bytes: Some(9_000_000),
                     skipped: Some("9000000 bytes exceeds the 262144-byte cap".into()),
                 }),

@@ -875,6 +875,7 @@ function AutoplayCard({
     },
     delay: defaultDelayModel(),
     riichi_city: defaultRiichiCityAutoplay(),
+    holomahjong: defaultHoloMahjongAutoplay(),
   }
   const delay = ap.delay ?? defaultDelayModel()
   const captureIsChromium = draft.capture?.mode === 'chromium'
@@ -1234,6 +1235,15 @@ function defaultRiichiCityAutoplay(): AutoplayConfig['riichi_city'] {
     room: 'galaxy',
     game_type: 'east_only',
     galaxy_fallback_sun: false,
+    inter_game_delay_ms: 8000,
+  }
+}
+
+/** Mirror of `HoloMahjongAutoplayConfig::default()` on the Rust side. */
+function defaultHoloMahjongAutoplay(): AutoplayConfig['holomahjong'] {
+  return {
+    room: 'gold',
+    game_type: 'east_only',
     inter_game_delay_ms: 8000,
   }
 }

@@ -61,27 +61,34 @@ fn entry_to_info(e: &BotEntry) -> BotInfo {
 
 type CmdResult<T> = Result<T, String>;
 
-/// Start an auto-queue autoplay session (Riichi City): after each finished
-/// game the next match is queued automatically, until `games` games have
-/// been played (`None` = until stopped). Requires autoplay enabled, the
-/// Riichi City platform, and no game in progress (a running game is
+/// Start an auto-queue autoplay session (Riichi City or HoloMahjong): after
+/// each finished game the next match is queued automatically, until `games`
+/// games have been played (`None` = until stopped). Requires autoplay
+/// enabled, a supported platform, and no game in progress (a running game is
 /// already being played by autoplay — the session would miscount it).
 #[tauri::command]
 pub async fn autoplay_session_start(
     games: Option<u32>,
     state: State<'_, AppState>,
 ) -> CmdResult<crate::autoplay::session::AutoplaySessionStatus> {
-    {
+    let platform = {
         let cfg = state.config.read().await;
         if !cfg.autoplay.enabled {
             return Err(
                 "Enable autoplay (Settings → Autoplay) before starting a session".to_string(),
             );
         }
-        if cfg.platform.kind != crate::config::Platform::RiichiCity {
-            return Err("Auto-queuing is currently only supported for Riichi City".to_string());
+        match cfg.platform.kind {
+            crate::config::Platform::RiichiCity => crate::config::Platform::RiichiCity,
+            crate::config::Platform::HoloMahjong => crate::config::Platform::HoloMahjong,
+            _ => {
+                return Err(
+                    "Auto-queuing is currently only supported for Riichi City and HoloMahjong"
+                        .to_string(),
+                )
+            }
         }
-    }
+    };
     if !state
         .autoplay_manager_started
         .load(std::sync::atomic::Ordering::SeqCst)
@@ -90,7 +97,13 @@ pub async fn autoplay_session_start(
             "The autoplay manager is not running — toggle autoplay on and try again".to_string(),
         );
     }
-    if state.autoplay_context.inject.in_game() {
+    let in_game = match platform {
+        crate::config::Platform::HoloMahjong => {
+            state.autoplay_context.holo.table().seat.is_some()
+        }
+        _ => state.autoplay_context.inject.in_game(),
+    };
+    if in_game {
         return Err(
             "A game is in progress — start the session from the lobby, or after this \
              game ends (autoplay is already playing it)"
@@ -110,7 +123,7 @@ pub async fn autoplay_session_start(
         .unwrap_or_default();
     crate::autoplay::manager::spawn_queue_task(
         state.config.clone(),
-        state.autoplay_context.inject.clone(),
+        state.autoplay_context.clone(),
         state.autoplay_context.session.clone(),
         state.notify_bus.clone(),
         config_dir,
@@ -187,6 +200,31 @@ pub async fn riichi_city_available_rooms(
         .unwrap_or_default();
 
     Ok(serde_json::json!({ "rooms": rooms }))
+}
+
+/// HoloMahjong ranked rooms + the captured 4-player rank code. The game
+/// API sends the rank as the `x-caravanwa-mahjongfourplayergrade` header
+/// (1..=16 = D..L); the client only offers rooms matching the rank tiers.
+#[tauri::command]
+pub async fn holo_available_rooms(
+    state: State<'_, AppState>,
+) -> CmdResult<serde_json::Value> {
+    use crate::autoplay::holomahjong::lobby;
+
+    let grade = state
+        .autoplay_context
+        .holo_lobby
+        .four_player_grade()
+        .ok_or_else(|| {
+            "Not connected — log into HoloMahjong with capture running to detect \
+             available rooms"
+                .to_string()
+        })?;
+    let rooms: Vec<&str> = lobby::rooms_for_grade(grade)
+        .into_iter()
+        .map(|room| room.as_str())
+        .collect();
+    Ok(serde_json::json!({ "rooms": rooms, "grade": grade }))
 }
 
 #[tauri::command]
@@ -1275,6 +1313,7 @@ macro_rules! ipc_handlers {
             $crate::ipc::commands::autoplay_session_stop,
             $crate::ipc::commands::autoplay_session_status,
             $crate::ipc::commands::riichi_city_available_rooms,
+            $crate::ipc::commands::holo_available_rooms,
             $crate::ipc::commands::stop_capture,
             $crate::ipc::commands::restart_capture,
             $crate::ipc::commands::detect_system_chrome,

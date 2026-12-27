@@ -54,6 +54,9 @@ pub struct AutoplayContext {
     /// channel its h2c relay splices our calls from. See
     /// `autoplay::holomahjong::link`.
     pub holo: crate::autoplay::holomahjong::link::SharedHoloLink,
+    /// HoloMahjong lobby credentials + region latency probes observed by the
+    /// proxy, used to drive matchmaking. See `autoplay::holomahjong::lobby`.
+    pub holo_lobby: crate::autoplay::holomahjong::lobby::SharedHoloLobby,
     /// Auto-queue session (game count / stop / status), driven by the
     /// manager on end-of-game. See `autoplay::session`.
     pub session: crate::autoplay::session::SharedAutoplaySession,

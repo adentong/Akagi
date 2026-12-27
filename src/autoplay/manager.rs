@@ -224,12 +224,46 @@ impl AutoplayManager {
         }
     }
 
-    /// Queue the next Riichi City match: wait for the end screens to show
-    /// (first OK-button sighting), hold a fixed 10s grace, then the
-    /// randomized inter-game delay, then queue. The UI timer runs the
-    /// whole span from the sighting — grace plus delay — so "waiting
-    /// 0:35" means 35 seconds since the score screen appeared.
+    /// Queue the next match after a completed game.
+    ///
+    /// Riichi City waits for the end-screen OK button (first sighting), holds
+    /// a fixed grace, then the randomized inter-game delay before queueing.
+    /// HoloMahjong has no sighted button: the same fixed grace + delay runs
+    /// from `EndGame`, then the result screen is advanced back to the lobby
+    /// and the next match is queued through the client's own UI.
     async fn schedule_next_queue(&self) {
+        let platform = self.cfg.read().await.platform.kind;
+        if platform == crate::config::Platform::HoloMahjong {
+            let hc = self.cfg.read().await.autoplay.holomahjong.clone();
+            let delay = crate::autoplay::session::inter_game_delay(hc.inter_game_delay_ms);
+            info!(
+                "autoplay session: next HoloMahjong match ~{}s after the game ends",
+                POST_OK_GRACE.as_secs() + delay.as_secs()
+            );
+            let cfg = self.cfg.clone();
+            let ctx = self.ctx.clone();
+            let session = self.ctx.session.clone();
+            let notify = self.notify.clone();
+            let config_dir = self.config_dir.clone();
+            let lobby = self.ctx.holo_lobby.clone();
+            tauri::async_runtime::spawn(async move {
+                let generation = session.start_generation();
+                session.note_between_games();
+                tokio::time::sleep(POST_OK_GRACE).await;
+                tokio::time::sleep(delay).await;
+                // The previous battle's result screen is still up for a while
+                // after `EndGame`; wait until the running client is back in
+                // OutGame so the next match can be shown in its window instead
+                // of being joined mid-hand or already underway.
+                wait_for_holo_client_home(&lobby, &session, generation).await;
+                session.clear_between_games();
+                if !session.is_active() || session.start_generation() != generation {
+                    return;
+                }
+                run_queue_task(cfg, ctx, session, notify, config_dir).await;
+            });
+            return;
+        }
         let rc = self.cfg.read().await.autoplay.riichi_city.clone();
         let delay = crate::autoplay::session::inter_game_delay(rc.inter_game_delay_ms);
         info!(
@@ -237,7 +271,7 @@ impl AutoplayManager {
             POST_OK_GRACE.as_secs() + delay.as_secs()
         );
         let cfg = self.cfg.clone();
-        let inject = self.ctx.inject.clone();
+        let ctx = self.ctx.clone();
         let session = self.ctx.session.clone();
         let notify = self.notify.clone();
         let config_dir = self.config_dir.clone();
@@ -253,7 +287,7 @@ impl AutoplayManager {
             if !session.is_active() || session.start_generation() != generation {
                 return;
             }
-            run_queue_task(cfg, inject, session, notify, config_dir).await;
+            run_queue_task(cfg, ctx, session, notify, config_dir).await;
         });
     }
 
@@ -1292,28 +1326,444 @@ const QUEUE_TIMEOUT: Duration = Duration::from_secs(600);
 /// session-start IPC when no game is in progress.
 pub fn spawn_queue_task(
     cfg: Arc<RwLock<AppConfig>>,
-    inject: crate::autoplay::inject::SharedInjectBus,
+    ctx: Arc<AutoplayContext>,
     session: crate::autoplay::session::SharedAutoplaySession,
     notify: NotifyBus,
     config_dir: std::path::PathBuf,
 ) {
     tauri::async_runtime::spawn(async move {
-        run_queue_task(cfg, inject, session, notify, config_dir).await;
+        run_queue_task(cfg, ctx, session, notify, config_dir).await;
     });
 }
 
 async fn run_queue_task(
     cfg: Arc<RwLock<AppConfig>>,
-    inject: crate::autoplay::inject::SharedInjectBus,
+    ctx: Arc<AutoplayContext>,
     session: crate::autoplay::session::SharedAutoplaySession,
     notify: NotifyBus,
     config_dir: std::path::PathBuf,
 ) {
-    if let Err(reason) = queue_match(&cfg, &inject, &session, &notify, &config_dir).await {
+    let platform = { cfg.read().await.platform.kind };
+    let result = match platform {
+        crate::config::Platform::HoloMahjong => {
+            queue_holo_match(&cfg, &ctx.holo_lobby, &session, &notify).await
+        }
+        _ => queue_match(&cfg, &ctx.inject, &session, &notify, &config_dir).await,
+    };
+    if let Err(reason) = result {
         session.stop(&reason);
         warn!("autoplay session: {reason}");
         let _ = notify
             .send(crate::schema::Notification::error("Autoplay session stopped").body(reason));
+    }
+}
+
+/// Drive HoloMahjong ranked matchmaking through the running client's own UI:
+/// click Home -> Rank Match, select the configured room tab, then click the
+/// configured 4-player mode card. The server cancels a searching ticket after
+/// ~60 s (`searching_timeout_limit`); on a cancellation/timeout push the
+/// client shows its failure dialog, which is dismissed before clicking the
+/// card again. `StartGame` bumps the session generation, the "match started"
+/// signal. The proxy's lobby traces only provide timing markers; all state
+/// and transitions stay inside the client.
+async fn queue_holo_match(
+    cfg: &Arc<RwLock<AppConfig>>,
+    lobby: &crate::autoplay::holomahjong::lobby::SharedHoloLobby,
+    session: &crate::autoplay::session::SharedAutoplaySession,
+    notify: &NotifyBus,
+) -> Result<(), String> {
+    use crate::autoplay::holomahjong::client;
+    use crate::autoplay::holomahjong::lobby as holo_lobby;
+    use crate::schema::Notification;
+
+    if !session.is_active() {
+        return Ok(());
+    }
+    if !client::is_running() {
+        return Err(
+            "the HoloMahjong client is not running — open it at the Home screen first".to_string(),
+        );
+    }
+    let hc = cfg.read().await.autoplay.holomahjong.clone();
+    if let Some(grade) = lobby.four_player_grade() {
+        if !holo_lobby::rooms_for_grade(grade).contains(&hc.room) {
+            return Err(format!(
+                "the {} room is not available at your current rank — pick an unlocked room",
+                hc.room.as_str()
+            ));
+        }
+    }
+
+    session.note_queuing();
+    let deadline = Instant::now() + QUEUE_TIMEOUT;
+    let mut attempt = 0u32;
+    let mut on_rank_screen = false;
+
+    loop {
+        if !session.is_active() {
+            session.clear_queue_wait();
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            session.clear_queue_wait();
+            warn!(
+                "autoplay session: no HoloMahjong game within {}s — stopping",
+                QUEUE_TIMEOUT.as_secs()
+            );
+            return Err(format!(
+                "no match was found within {} minutes — session stopped",
+                QUEUE_TIMEOUT.as_secs() / 60
+            ));
+        }
+        let generation = session.start_generation();
+
+        if !on_rank_screen {
+            let before_rank = lobby.rank_match_screen_seq();
+            let open_deadline = Instant::now() + HOLO_RANK_MATCH_OPEN_TIMEOUT;
+            let mut opened = false;
+            while Instant::now() < open_deadline {
+                if !holo_session_live(session, generation) {
+                    session.clear_queue_wait();
+                    return Ok(());
+                }
+                match client::click_home_rank_match() {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        session.clear_queue_wait();
+                        return Err("the HoloMahjong client closed before queueing".to_string());
+                    }
+                    Err(e) => {
+                        warn!("autoplay session: HoloMahjong Home Rank Match click failed: {e:#}");
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
+                }
+                let probe = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < probe {
+                    if !holo_session_live(session, generation) {
+                        session.clear_queue_wait();
+                        return Ok(());
+                    }
+                    if lobby.rank_match_screen_seq() > before_rank {
+                        opened = true;
+                        break;
+                    }
+                    tokio::time::sleep(HOLO_UI_POLL).await;
+                }
+                if opened {
+                    break;
+                }
+                debug!(
+                    "autoplay session: HoloMahjong Rank Match screen not confirmed yet — clicking Home Rank Match again"
+                );
+            }
+            if !opened {
+                session.clear_queue_wait();
+                return Err(
+                    "could not open the HoloMahjong Rank Match screen from the Home screen"
+                        .to_string(),
+                );
+            }
+            on_rank_screen = true;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+
+        if !holo_session_live(session, generation) {
+            session.clear_queue_wait();
+            return Ok(());
+        }
+        match client::click_rank_room(hc.room) {
+            Ok(true) => {}
+            Ok(false) => {
+                session.clear_queue_wait();
+                return Err("the HoloMahjong client closed before queueing".to_string());
+            }
+            Err(e) => {
+                warn!("autoplay session: HoloMahjong room tab click failed: {e:#}");
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        if !holo_session_live(session, generation) {
+            session.clear_queue_wait();
+            return Ok(());
+        }
+
+        let before_match = lobby.match_state_seq();
+        attempt += 1;
+        match client::click_rank_mode(hc.game_type) {
+            Ok(true) => {}
+            Ok(false) => {
+                session.clear_queue_wait();
+                return Err("the HoloMahjong client closed before queueing".to_string());
+            }
+            Err(e) => {
+                warn!("autoplay session: HoloMahjong queue card click failed: {e:#}");
+            }
+        }
+        debug!("autoplay session: clicked the HoloMahjong ranked queue card (attempt {attempt})");
+
+        let click_deadline = Instant::now() + HOLO_UI_QUEUE_CLICK_TIMEOUT;
+        let mut saw_match_state = false;
+        while Instant::now() < click_deadline {
+            if session.start_generation() != generation {
+                session.clear_queue_wait();
+                let _ = notify.send(
+                    Notification::info("Autoplay session")
+                        .body("Match found — a new game is starting."),
+                );
+                return Ok(());
+            }
+            if !session.is_active() {
+                session.clear_queue_wait();
+                return Ok(());
+            }
+            if let Some(st) = lobby.match_state() {
+                if st.version > before_match {
+                    saw_match_state = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(HOLO_UI_POLL).await;
+        }
+        if !saw_match_state {
+            warn!(
+                "autoplay session: the HoloMahjong client did not start matchmaking after the UI click — retrying"
+            );
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            continue;
+        }
+
+        if attempt == 1 {
+            info!("autoplay session: queued a HoloMahjong match through the client UI");
+            let _ = notify.send(
+                Notification::info("Autoplay session")
+                    .body("Queued for a match — waiting for a table."),
+            );
+        } else {
+            info!(
+                "autoplay session: re-queued HoloMahjong through the client UI (attempt {attempt})"
+            );
+        }
+
+        let mut last_version = 0u64;
+        let mut last_status = String::new();
+        loop {
+            if session.start_generation() != generation {
+                session.clear_queue_wait();
+                let _ = notify.send(
+                    Notification::info("Autoplay session")
+                        .body("Match found — a new game is starting."),
+                );
+                return Ok(());
+            }
+            if !session.is_active() {
+                session.clear_queue_wait();
+                cancel_holo_ui_queue();
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                session.clear_queue_wait();
+                cancel_holo_ui_queue();
+                warn!(
+                    "autoplay session: no HoloMahjong game within {}s — stopping",
+                    QUEUE_TIMEOUT.as_secs()
+                );
+                return Err(format!(
+                    "no match was found within {} minutes — session stopped",
+                    QUEUE_TIMEOUT.as_secs() / 60
+                ));
+            }
+            if let Some(st) = lobby.match_state() {
+                if st.version > before_match && st.version != last_version {
+                    last_version = st.version;
+                    if st.status != last_status {
+                        info!(
+                            "autoplay session: HoloMahjong matchmaking {} — {}",
+                            st.status, st.status_message
+                        );
+                        last_status = st.status.clone();
+                    }
+                    if st.status.eq_ignore_ascii_case("COMPLETED") {
+                        info!("autoplay session: HoloMahjong match found");
+                        return wait_for_holo_match_start(session, notify, generation).await;
+                    }
+                    if holo_lobby::is_failed_match_status(&st.status) {
+                        let detail = if st.status_message.is_empty() {
+                            st.status.clone()
+                        } else {
+                            format!("{} — {}", st.status, st.status_message)
+                        };
+                        info!(
+                            "autoplay session: HoloMahjong queue ended ({detail}) — dismissing the dialog and re-queueing"
+                        );
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(HOLO_UI_POLL).await;
+        }
+
+        // The inner loop only breaks on a failed/canceled ticket. Let the
+        // failure dialog finish appearing, dismiss it, then click the mode
+        // card again on the Rank Match screen.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        if !holo_session_live(session, generation) {
+            session.clear_queue_wait();
+            return Ok(());
+        }
+        match client::click_dialog_positive() {
+            Ok(true) => {
+                debug!("autoplay session: dismissed the HoloMahjong matchmaking failure dialog")
+            }
+            Ok(false) => {
+                session.clear_queue_wait();
+                return Ok(());
+            }
+            Err(e) => {
+                warn!("autoplay session: HoloMahjong matchmaking dialog click failed: {e:#}");
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+}
+
+/// How long the running HoloMahjong client may take to start a completed
+/// match (client-side matchmaking accept + battle connection + StartGame).
+const HOLO_CLIENT_JOIN_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Poll interval for UI markers while waiting on the client.
+const HOLO_UI_POLL: Duration = Duration::from_millis(150);
+
+/// How long to wait for opening the Rank Match screen to trigger its
+/// `getmahjongplayingcount` request before retrying the Home button click.
+const HOLO_RANK_MATCH_OPEN_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// How long after clicking the queue card to wait for the client to start a
+/// ticket (a `DescribeMatchmakingBody` push).
+const HOLO_UI_QUEUE_CLICK_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// How long the result-screen OK + End sequence may take before giving up.
+const HOLO_RESULT_SCREEN_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn holo_session_live(
+    session: &crate::autoplay::session::SharedAutoplaySession,
+    generation: u64,
+) -> bool {
+    session.is_active() && session.start_generation() == generation
+}
+
+fn cancel_holo_ui_queue() {
+    use crate::autoplay::holomahjong::client;
+    match client::click_queue_cancel() {
+        Ok(true) => info!("autoplay session: left the HoloMahjong queue through the client UI"),
+        Ok(false) => {}
+        Err(e) => warn!("autoplay session: leaving the HoloMahjong queue failed: {e:#}"),
+    }
+}
+
+/// Wait for a completed client-side match to enter battle (`StartGame` bumps
+/// the session generation).
+async fn wait_for_holo_match_start(
+    session: &crate::autoplay::session::SharedAutoplaySession,
+    notify: &NotifyBus,
+    generation: u64,
+) -> Result<(), String> {
+    use crate::schema::Notification;
+
+    let deadline = Instant::now() + HOLO_CLIENT_JOIN_TIMEOUT;
+    loop {
+        if session.start_generation() != generation {
+            session.clear_queue_wait();
+            let _ = notify.send(
+                Notification::info("Autoplay session")
+                    .body("Match found — a new game is starting."),
+            );
+            return Ok(());
+        }
+        if !session.is_active() {
+            session.clear_queue_wait();
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            session.clear_queue_wait();
+            return Err(format!(
+                "a HoloMahjong match was found but the client did not start it within {}s",
+                HOLO_CLIENT_JOIN_TIMEOUT.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Advance the rank-match result screen back to the lobby: click the score
+/// screen's OK/Next button, then click the rewards screen's rightmost End
+/// button until the client shows OutGame/home activity again.
+async fn wait_for_holo_client_home(
+    lobby: &crate::autoplay::holomahjong::lobby::SharedHoloLobby,
+    session: &crate::autoplay::session::SharedAutoplaySession,
+    generation: u64,
+) {
+    use crate::autoplay::holomahjong::client;
+
+    if !holo_session_live(session, generation) {
+        return;
+    }
+    match client::click_result_next() {
+        Ok(true) => debug!("autoplay session: clicked the HoloMahjong score screen OK button"),
+        Ok(false) => return,
+        Err(e) => {
+            warn!("autoplay session: HoloMahjong score screen OK click failed: {e:#}");
+            return;
+        }
+    }
+    // Let the score screen transition into the point/reward screen before
+    // clicking its End button; if the animation is still running the click
+    // is harmless and the loop below retries.
+    tokio::time::sleep(Duration::from_millis(1_800)).await;
+
+    let deadline = Instant::now() + HOLO_RESULT_SCREEN_TIMEOUT;
+    let mut waiting_logged = false;
+    loop {
+        if !holo_session_live(session, generation) {
+            return;
+        }
+        let before = lobby.home_activity_seq();
+        match client::click_result_end() {
+            Ok(true) => {
+                if !waiting_logged {
+                    waiting_logged = true;
+                    info!(
+                        "autoplay session: returning the HoloMahjong client to the lobby from the result screen"
+                    );
+                } else {
+                    debug!(
+                        "autoplay session: clicked the HoloMahjong result screen End button again"
+                    );
+                }
+            }
+            Ok(false) => return,
+            Err(e) => {
+                warn!("autoplay session: HoloMahjong result screen End click failed: {e:#}");
+            }
+        }
+        let probe_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < probe_deadline {
+            if !holo_session_live(session, generation) {
+                return;
+            }
+            if lobby.home_activity_seq() > before {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                debug!("autoplay session: HoloMahjong client returned to the lobby");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if Instant::now() >= deadline {
+            warn!(
+                "autoplay session: timed out waiting for the HoloMahjong client to return to the lobby"
+            );
+            return;
+        }
     }
 }
 

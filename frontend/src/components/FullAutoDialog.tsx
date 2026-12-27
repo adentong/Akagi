@@ -56,17 +56,28 @@ export function FullAutoDialog() {
 
   const running = status?.active ?? false
 
-  const rc = config?.autoplay.riichi_city
-  const [draft, setDraft] = useState<AutoplayConfig['riichi_city'] | null>(null)
+  const platformKind = config?.platform.kind
+  const isHolo = platformKind === 'HoloMahjong'
+  const queueConfig = isHolo
+    ? config?.autoplay.holomahjong
+    : config?.autoplay.riichi_city
+  const [draft, setDraft] = useState<
+    AutoplayConfig['riichi_city'] | AutoplayConfig['holomahjong'] | null
+  >(null)
 
   // Fetch the rooms the player can queue in when the dialog opens, and
   // again after each completed game (a rank-up can unlock a higher room).
-  // The server's classify list already gates by rank; null = all rooms
-  // shown (not connected or fetch failed).
+  // Riichi City reads the stage level from the lobby API; HoloMahjong uses
+  // the rank header captured from the game's own blue-api requests. null =
+  // all rooms shown (not connected or fetch failed).
   useEffect(() => {
     if (!open) return
     let alive = true
-    invoke<{ rooms: string[] }>('riichi_city_available_rooms')
+    const command = isHolo ? 'holo_available_rooms' : 'riichi_city_available_rooms'
+    const highestOrder = isHolo
+      ? ['radiant', 'platinum', 'gold', 'silver', 'bronze']
+      : ['galaxy', 'sun', 'moon', 'star']
+    invoke<{ rooms: string[] }>(command)
       .then((result) => {
         const rooms = result.rooms
         if (alive && rooms.length > 0) {
@@ -74,14 +85,17 @@ export function FullAutoDialog() {
           // If the configured room isn't offered, auto-select the
           // highest available.
           setDraft((d) => {
-            const base = d ?? rc
+            const base = d ?? queueConfig
             if (!base) return d
             if (rooms.includes(base.room)) return d
-            const highest = ['galaxy', 'sun', 'moon', 'star'].find((r) =>
-              rooms.includes(r),
-            )
+            const highest = highestOrder.find((r) => rooms.includes(r))
             return highest
-              ? { ...base, room: highest as AutoplayConfig['riichi_city']['room'] }
+              ? ({
+                  ...base,
+                  room: highest,
+                } as
+                  | AutoplayConfig['riichi_city']
+                  | AutoplayConfig['holomahjong'])
               : d
           })
         }
@@ -93,13 +107,20 @@ export function FullAutoDialog() {
     return () => {
       alive = false
     }
-  }, [open, rc, status?.games_completed])
+  }, [open, isHolo, queueConfig, status?.games_completed])
 
   // The dialog body renders only when open; the draft is nil until then,
   // so the config seeds it on first render rather than in an effect.
-  const activeDraft = draft ?? (open && rc ? rc : null)
-  const patch = (p: Partial<AutoplayConfig['riichi_city']>) =>
-    setDraft((d) => ({ ...(d ?? (open && rc ? rc : undefined)!), ...p }))
+  const activeDraft = draft ?? (open && queueConfig ? queueConfig : null)
+  const patch = (
+    p: Partial<
+      AutoplayConfig['riichi_city'] | AutoplayConfig['holomahjong']
+    >,
+  ) =>
+    setDraft((d) => ({
+      ...(d ?? (open && queueConfig ? queueConfig : undefined)!),
+      ...p,
+    }) as AutoplayConfig['riichi_city'] | AutoplayConfig['holomahjong'])
 
   // Session status polling (also while closed, so the header stays honest).
   // 1s while a session runs so the queue timer ticks every second; 3s idle.
@@ -125,10 +146,21 @@ export function FullAutoDialog() {
     if (!config || !activeDraft) return
     setBusy(true)
     try {
-      const newConfig = {
-        ...config,
-        autoplay: { ...config.autoplay, riichi_city: activeDraft },
-      }
+      const newConfig = isHolo
+        ? {
+            ...config,
+            autoplay: {
+              ...config.autoplay,
+              holomahjong: activeDraft as AutoplayConfig['holomahjong'],
+            },
+          }
+        : {
+            ...config,
+            autoplay: {
+              ...config.autoplay,
+              riichi_city: activeDraft as AutoplayConfig['riichi_city'],
+            },
+          }
       await invoke('update_config', { newConfig })
       setConfig(newConfig)
       const parsed = games.trim() === '' ? null : Math.max(1, Number(games))
@@ -171,6 +203,13 @@ export function FullAutoDialog() {
     status?.between_games_seconds,
     'overview.fullauto_waiting',
   )
+  const activeRiichi = !isHolo && activeDraft
+    ? (activeDraft as AutoplayConfig['riichi_city'])
+    : null
+  const activeHolo = isHolo && activeDraft
+    ? (activeDraft as AutoplayConfig['holomahjong'])
+    : null
+  const roomChoices = availableRooms
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -188,49 +227,82 @@ export function FullAutoDialog() {
         <DialogHeader>
           <DialogTitle>{t('overview.fullauto_title')}</DialogTitle>
           <DialogDescription>
-            {t('settings.autoplay.session_idle')}
+            {t(isHolo ? 'settings.autoplay.session_idle_holo' : 'settings.autoplay.session_idle')}
           </DialogDescription>
         </DialogHeader>
 
         {activeDraft && (
           <div className="grid gap-4 py-2">
             <div className="grid grid-cols-2 gap-3">
-              <div className="grid gap-1.5">
-                <Label>{t('settings.autoplay.queue_room')}</Label>
-                <Select
-                  value={activeDraft.room}
-                  disabled={running}
-                  onValueChange={(v) => {
-                    const room = v as AutoplayConfig['riichi_city']['room']
-                    patch(
-                      room === 'galaxy'
-                        ? { room }
-                        : { room, galaxy_fallback_sun: false },
-                    )
-                  }}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  {/* popper: item-aligned content detaches from its
-                      trigger inside a portaled dialog. */}
-                  <SelectContent position="popper">
-                    {(['star', 'moon', 'sun', 'galaxy'] as const)
-                      .filter((r) => !availableRooms || availableRooms.includes(r))
-                      .map((r) => (
-                        <SelectItem key={r} value={r}>
-                          {r.charAt(0).toUpperCase() + r.slice(1)}
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-                {availableRooms &&
-                  !availableRooms.includes(activeDraft.room) && (
+              {activeHolo ? (
+                <div className="grid gap-1.5">
+                  <Label>{t('settings.autoplay.queue_room')}</Label>
+                  <Select
+                    value={activeHolo.room}
+                    disabled={running}
+                    onValueChange={(v) =>
+                      patch({ room: v as AutoplayConfig['holomahjong']['room'] })
+                    }
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent position="popper">
+                      {(
+                        ['bronze', 'silver', 'gold', 'platinum', 'radiant'] as const
+                      )
+                        .filter((r) => !roomChoices || roomChoices.includes(r))
+                        .map((r) => (
+                          <SelectItem key={r} value={r}>
+                            {t(`settings.autoplay.queue_room_${r}`)}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  {roomChoices && !roomChoices.includes(activeHolo.room) && (
                     <p className="text-xs text-muted-foreground">
                       {t('overview.fullauto_room_auto_switched')}
                     </p>
                   )}
-              </div>
+                </div>
+              ) : activeRiichi ? (
+                <div className="grid gap-1.5">
+                  <Label>{t('settings.autoplay.queue_room')}</Label>
+                  <Select
+                    value={activeRiichi.room}
+                    disabled={running}
+                    onValueChange={(v) => {
+                      const room = v as AutoplayConfig['riichi_city']['room']
+                      patch(
+                        room === 'galaxy'
+                          ? { room }
+                          : { room, galaxy_fallback_sun: false },
+                      )
+                    }}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    {/* popper: item-aligned content detaches from its
+                        trigger inside a portaled dialog. */}
+                    <SelectContent position="popper">
+                      {(['star', 'moon', 'sun', 'galaxy'] as const)
+                        .filter((r) => !roomChoices || roomChoices.includes(r))
+                        .map((r) => (
+                          <SelectItem key={r} value={r}>
+                            {r.charAt(0).toUpperCase() + r.slice(1)}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  {roomChoices &&
+                    !roomChoices.includes(activeRiichi.room) && (
+                      <p className="text-xs text-muted-foreground">
+                        {t('overview.fullauto_room_auto_switched')}
+                      </p>
+                    )}
+                </div>
+              ) : null}
               <div className="grid gap-1.5">
                 <Label>{t('settings.autoplay.queue_game_type')}</Label>
                 <Select
@@ -259,10 +331,10 @@ export function FullAutoDialog() {
 
             {/* The sun-fallback option only exists in the galaxy room,
                 inline with the label rather than pushed to the far right. */}
-            {activeDraft.room === 'galaxy' && (
+            {activeRiichi?.room === 'galaxy' && (
               <div className="flex items-center gap-2">
                 <Switch
-                  checked={activeDraft.galaxy_fallback_sun}
+                  checked={activeRiichi.galaxy_fallback_sun}
                   disabled={running}
                   onCheckedChange={(v) => patch({ galaxy_fallback_sun: v })}
                 />

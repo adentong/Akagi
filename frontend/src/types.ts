@@ -215,11 +215,28 @@ export type RiichiCityAutoplayConfig = {
   inter_game_delay_ms: number
 }
 
+/** HoloMahjong ranked rooms, lowest to highest. Mirrors
+ *  `src/config/autoplay.rs::HoloRoom`. */
+export type HoloRoom = 'bronze' | 'silver' | 'gold' | 'platinum' | 'radiant'
+
+/** HoloMahjong autoplay session knobs. Mirrors
+ *  `src/config/autoplay.rs::HoloMahjongAutoplayConfig`. */
+export type HoloMahjongAutoplayConfig = {
+  /** Room to queue ranked matches in. */
+  room: HoloRoom
+  /** Game length to queue (`JuType` 0 = east only, 1 = hanchan). */
+  game_type: RiichiGameType
+  /** Wait after a game ends before queueing the next (actual wait is
+   *  uniform in [x, 1.5x]), ms. */
+  inter_game_delay_ms: number
+}
+
 export type AutoplayConfig = {
   enabled: boolean
   majsoul: MajsoulAutoplayConfig
   delay: DelayModelConfig
   riichi_city: RiichiCityAutoplayConfig
+  holomahjong: HoloMahjongAutoplayConfig
 }
 
 /** Optional cloud-inference settings for the built-in native bot.

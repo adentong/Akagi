@@ -45,6 +45,9 @@ pub struct AutoplayConfig {
     /// the auto-queue session knobs. Reuses `majsoul`'s timings and the
     /// shared delay model for the per-decision think time.
     pub riichi_city: RiichiCityAutoplayConfig,
+    /// HoloMahjong auto-queue session knobs (hub-call autoplay itself is
+    /// configured by `enabled` + the shared delay model).
+    pub holomahjong: HoloMahjongAutoplayConfig,
 }
 
 /// Riichi City ranked rooms, lowest to highest.
@@ -102,6 +105,64 @@ impl Default for RiichiCityAutoplayConfig {
             inter_game_delay_ms: 8_000,
             queue_web_base: None,
             channel: "steam".to_string(),
+        }
+    }
+}
+
+/// HoloMahjong ranked rooms, lowest to highest; `rank()` is the numeric
+/// `Rank` match attribute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HoloRoom {
+    Bronze,
+    Silver,
+    #[default]
+    Gold,
+    Platinum,
+    Radiant,
+}
+
+impl HoloRoom {
+    pub fn rank(self) -> u32 {
+        match self {
+            HoloRoom::Bronze => 1,
+            HoloRoom::Silver => 2,
+            HoloRoom::Gold => 3,
+            HoloRoom::Platinum => 4,
+            HoloRoom::Radiant => 5,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HoloRoom::Bronze => "bronze",
+            HoloRoom::Silver => "silver",
+            HoloRoom::Gold => "gold",
+            HoloRoom::Platinum => "platinum",
+            HoloRoom::Radiant => "radiant",
+        }
+    }
+}
+
+/// HoloMahjong auto-queue session parameters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HoloMahjongAutoplayConfig {
+    /// Room to queue ranked matches in.
+    pub room: HoloRoom,
+    /// Game length to queue: `JuType` 0 (east only) or 1 (hanchan).
+    pub game_type: RiichiGameType,
+    /// Wait after a game ends before queueing the next one, ms (same
+    /// randomized upper half as the Riichi City session delay).
+    pub inter_game_delay_ms: u32,
+}
+
+impl Default for HoloMahjongAutoplayConfig {
+    fn default() -> Self {
+        Self {
+            room: HoloRoom::default(),
+            game_type: RiichiGameType::EastOnly,
+            inter_game_delay_ms: 8_000,
         }
     }
 }

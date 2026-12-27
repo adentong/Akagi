@@ -110,10 +110,17 @@ pub struct ProxyHandler {
     /// HoloMahjong autoplay: the window its bridge keeps and the channel the
     /// h2c relay splices our calls from. `None` in tests.
     holo: Option<crate::autoplay::holomahjong::link::SharedHoloLink>,
+    /// HoloMahjong lobby credentials observed from the client's own
+    /// `aptk.client` requests, shared with the auto-queue task.
+    holo_lobby: Option<crate::autoplay::holomahjong::lobby::SharedHoloLobby>,
     /// Tenhou: the record of the hand in progress that every flow of this
     /// proxy shares, so the flow a reconnect opens carries on from what the
     /// dropped one saw. See `bridge::tenhou::journal`.
     tenhou_journal: crate::bridge::tenhou::journal::SharedJournal,
+    /// Host of each in-flight MITM'd HoloMahjong lobby connection, keyed by
+    /// client address. HTTP/2 responses cannot be paired to their request by
+    /// hudsucker, so this at least fills in the host on unpaired responses.
+    holo_hosts: Arc<StdMutex<HashMap<SocketAddr, String>>>,
 }
 
 impl ProxyHandler {
@@ -154,7 +161,9 @@ impl ProxyHandler {
             block_telemetry,
             inject: autoplay.as_ref().map(|a| a.inject.clone()),
             holo: autoplay.as_ref().map(|a| a.holo.clone()),
+            holo_lobby: autoplay.as_ref().map(|a| a.holo_lobby.clone()),
             tenhou_journal: crate::bridge::tenhou::journal::new_shared(),
+            holo_hosts: Arc::new(StdMutex::new(HashMap::new())),
         })
     }
 
@@ -410,6 +419,7 @@ impl ProxyHandler {
                 Body::empty(),
                 Some(crate::schema::HttpBody {
                     text: None,
+                    base64: None,
                     bytes: None,
                     skipped: Some(format!("body read failed: {e}")),
                 }),
@@ -601,9 +611,18 @@ impl HttpHandler for ProxyHandler {
 
         // HoloMahjong's battle server speaks gRPC over cleartext HTTP/2,
         // which hudsucker would tunnel blind. Relay every tunnel ourselves
-        // and tap the h2c ones; see `serve_tunnel`.
+        // and tap the h2c ones; see `serve_tunnel`. Lobby hosts are the
+        // exception: MITM them so the lobby protocol can be captured.
         if self.platform == Platform::HoloMahjong && req.method() == Method::CONNECT {
-            return self.take_over_connect(ctx.client_addr, req);
+            let host = req.uri().host().unwrap_or_default();
+            if !is_holo_mitm_host(host) {
+                return self.take_over_connect(ctx.client_addr, req);
+            }
+            info!(
+                target: "akagi::proxy::forward",
+                "intercepting HoloMahjong platform tunnel to {}",
+                req.uri().authority().map(|a| a.to_string()).unwrap_or_default(),
+            );
         }
 
         // Telemetry blocking comes first: a dropped beacon is never
@@ -642,7 +661,24 @@ impl HttpHandler for ProxyHandler {
             .unwrap_or_default();
         let version = format!("{:?}", req.version());
         let headers = httpcap::headers_of(req.headers());
-        let annotations = annotate::annotate_request(&RequestView::new(&method, &url, &headers));
+        let mut annotations =
+            annotate::annotate_request(&RequestView::new(&method, &url, &headers));
+        let holo_capture = self.platform == Platform::HoloMahjong && is_holo_mitm_host(&host);
+        if holo_capture {
+            annotations.push(holo_lobby_annotation("HoloMahjong platform traffic"));
+            if let Ok(mut hosts) = self.holo_hosts.lock() {
+                hosts.insert(ctx.client_addr, host.clone());
+            }
+            if let Some(lobby) = &self.holo_lobby {
+                if host.eq_ignore_ascii_case("jp-prd-blue-api.holo-jong.com") {
+                    lobby.note_blue_api_headers(&headers);
+                    lobby.note_blue_api_request(&url);
+                }
+                if url.contains("/dsm/describe_battle") {
+                    lobby.note_describe_battle();
+                }
+            }
+        }
         if let Some(a) = annotations.first() {
             info!(
                 target: "akagi::proxy::http",
@@ -652,7 +688,11 @@ impl HttpHandler for ProxyHandler {
 
         let recording = self.http_policy.record_all || !annotations.is_empty();
         let plan = if recording {
-            httpcap::plan_body(req.headers(), &self.http_policy)
+            if holo_capture {
+                httpcap::plan_holo_body(req.headers(), &self.http_policy)
+            } else {
+                httpcap::plan_body(req.headers(), &self.http_policy)
+            }
         } else {
             BodyPlan::None
         };
@@ -667,7 +707,10 @@ impl HttpHandler for ProxyHandler {
         // it, and every later response on the connection gets attributed to
         // the wrong request. That is worse than not attributing it at all.
         let exchange_id = if will_be_answered_by_handle_response(&req) {
-            Some(self.pairing.open(ctx.client_addr, &method, &url, &host))
+            Some(
+                self.pairing
+                    .open(ctx.client_addr, &method, &url, &host, recording),
+            )
         } else {
             None
         };
@@ -696,23 +739,42 @@ impl HttpHandler for ProxyHandler {
             hyper::Version::HTTP_09 | hyper::Version::HTTP_10 | hyper::Version::HTTP_11
         );
         let claimed = self.pairing.close(ctx.client_addr, multiplexed);
-        if !self.http_policy.record_all {
+        // HoloMahjong only MITMs its lobby hosts; every other tunnel is
+        // taken over below, so all intercepted responses there are lobby
+        // responses worth keeping even when `record_all` is off.
+        let holo_lobby = self.platform == Platform::HoloMahjong;
+        let record_response = self.http_policy.record_all
+            || claimed.as_ref().is_some_and(|r| r.record)
+            || holo_lobby;
+        if !record_response {
             return res;
         }
 
         let status = res.status().as_u16();
         let version = format!("{:?}", res.version());
         let headers = httpcap::headers_of(res.headers());
-        let plan = httpcap::plan_body(res.headers(), &self.http_policy);
+        let plan = if holo_lobby {
+            httpcap::plan_holo_body(res.headers(), &self.http_policy)
+        } else {
+            httpcap::plan_body(res.headers(), &self.http_policy)
+        };
         let (parts, body) = res.into_parts();
         let (body, body_record) = Self::take_body(plan, body, &parts.headers).await;
         let res = Response::from_parts(parts, body);
 
         let (exchange_id, method, url, host) = match claimed {
             Some(req) => (Some(req.id), req.method, req.url, req.host),
-            None => (None, String::new(), String::new(), String::new()),
+            None => {
+                let host = self
+                    .holo_hosts
+                    .lock()
+                    .ok()
+                    .and_then(|hosts| hosts.get(&ctx.client_addr).cloned())
+                    .unwrap_or_default();
+                (None, String::new(), String::new(), host)
+            }
         };
-        let annotations = if exchange_id.is_none() && multiplexed {
+        let mut annotations = if exchange_id.is_none() && multiplexed {
             vec![HttpAnnotation {
                 kind: "akagi_unpaired".to_string(),
                 summary: "response not attributed to a request".to_string(),
@@ -725,6 +787,14 @@ impl HttpHandler for ProxyHandler {
         } else {
             Vec::new()
         };
+        if holo_lobby {
+            annotations.push(holo_lobby_annotation("HoloMahjong lobby response"));
+            if let Some(lobby) = &self.holo_lobby {
+                if host.eq_ignore_ascii_case("jp-prd-blue-api.holo-jong.com") {
+                    lobby.note_blue_api_headers(&headers);
+                }
+            }
+        }
 
         self.record_http(HttpExchange {
             exchange_id,
@@ -1045,6 +1115,11 @@ impl ProxyHandler {
             Message::Text(t) => {
                 debug!("{dir_arrow} {uri} text len={}", t.len());
                 let buf = t.as_bytes();
+                if matches!(dir, Direction::Down) && self.platform == Platform::HoloMahjong {
+                    if let Some(lobby) = &self.holo_lobby {
+                        lobby.note_ws_text(t.as_str());
+                    }
+                }
                 self.binary.write(tag, buf);
                 let result = {
                     let mut b = bridge.lock().expect("bridge mutex poisoned");
@@ -1403,6 +1478,46 @@ fn should_raw_tunnel(platform: Platform, host: &str, port: u16) -> bool {
     platform == Platform::Majsoul && port == 443 && is_ip_literal_host(host)
 }
 
+/// Whether `host` is one of HoloMahjong's lobby hosts (the `*.holo-jong.com`
+/// domains). Those tunnels are MITM'd so lobby requests and responses can be
+/// captured; the battle server (`<ip>:<port>`) and other tunnels still go
+/// through `serve_tunnel`.
+fn is_holo_lobby_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "holo-jong.com" || host.ends_with(".holo-jong.com")
+}
+
+/// Hosts intercepted with TLS for HoloMahjong's lobby/platform discovery:
+/// the game's own API/link domains plus Aiming's platform WebSocket/API
+/// hosts (`aptk.ws` is the persistent lobby socket; `aptk.client` its HTTP
+/// side).
+fn is_holo_mitm_host(host: &str) -> bool {
+    if is_holo_lobby_host(host) {
+        return true;
+    }
+    matches!(
+        host.trim_end_matches('.').to_ascii_lowercase().as_str(),
+        "aptk.ws.pgosglobal.com"
+            | "aptk.client.pgosglobal.com"
+            | "aptk-bk.client.pgosglobal.com"
+    )
+}
+
+/// An Akagi-side note (not a content recognizer) marking HoloMahjong lobby
+/// traffic. Because its kind starts with `akagi_`, the shareable copy of the
+/// log redacts its query, header values and body; the full exchange is kept
+/// under `sensitive/`.
+fn holo_lobby_annotation(summary: impl Into<String>) -> HttpAnnotation {
+    HttpAnnotation {
+        kind: "akagi_holo_lobby".to_string(),
+        summary: summary.into(),
+        data: serde_json::json!({
+            "reason": "HoloMahjong lobby traffic is captured for full-auto discovery; \
+                       full headers and bodies live under sensitive/",
+        }),
+    }
+}
+
 /// IPv6 hosts come back from `Uri::host` wrapped in `[…]` per RFC 3986;
 /// `IpAddr::from_str` rejects the brackets, so strip them before parsing.
 fn strip_brackets(host: &str) -> &str {
@@ -1633,9 +1748,10 @@ mod tests {
     }
 
     use super::{
-        is_ip_literal_host, is_loopback_connect, is_loopback_host, is_riichi_city_telemetry_path,
-        is_telemetry_connect, should_raw_tunnel, will_be_answered_by_handle_response, Arc,
-        Authority, CertStore, HttpCapturePolicy, Notify, Session, SocketAddr,
+        is_holo_lobby_host, is_holo_mitm_host, is_ip_literal_host, is_loopback_connect,
+        is_loopback_host, is_riichi_city_telemetry_path, is_telemetry_connect, should_raw_tunnel,
+        will_be_answered_by_handle_response, Arc, Authority, CertStore, HttpCapturePolicy, Notify,
+        Session, SocketAddr,
     };
     use crate::config::Platform;
     use hudsucker::hyper::{Method, Request, Uri};
@@ -1892,5 +2008,19 @@ mod tests {
         assert!(!is_ip_literal_host("[not-an-ip]"));
         // Trailing dot on a hostname.
         assert!(!is_ip_literal_host("example.com."));
+    }
+
+    #[test]
+    fn holo_lobby_hosts_are_recognized() {
+        assert!(is_holo_lobby_host("jp-prd-blue-api.holo-jong.com"));
+        assert!(is_holo_lobby_host("jp-prd-link.holo-jong.com"));
+        assert!(is_holo_lobby_host("jp-prd-replay.holo-jong.com."));
+        assert!(is_holo_lobby_host("HOLO-JONG.COM"));
+        assert!(!is_holo_lobby_host("holo-jong.com.evil.example"));
+        assert!(!is_holo_lobby_host("jp-prd-asset-cdn-holo-jong.akamaized.net"));
+        assert!(!is_holo_lobby_host("43.128.253.104"));
+        assert!(is_holo_mitm_host("aptk.ws.pgosglobal.com"));
+        assert!(is_holo_mitm_host("aptk.client.pgosglobal.com"));
+        assert!(!is_holo_mitm_host("aptk.ws.pgosglobal.com.evil.example"));
     }
 }
